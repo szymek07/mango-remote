@@ -1,0 +1,19 @@
+{
+	"luci-app-mango-remote": {
+		"description": "Grant access to the Radio remote (mango-remote)",
+		"read": {
+			"file": {
+				"/tmp/mango-remote.status": [ "read" ],
+				"/tmp/mango-remote-mqtt.status": [ "read" ],
+				"/sbin/logread -e mango-remote -l 25": [ "exec" ]
+			},
+			"uci": [ "mango-remote" ]
+		},
+		"write": {
+			"file": {
+				"/tmp/mango-remote.ctl": [ "write" ]
+			},
+			"uci": [ "mango-remote" ]
+		}
+	}
+}

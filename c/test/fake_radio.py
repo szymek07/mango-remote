@@ -1,0 +1,91 @@
+"""Simulated FT-710 CAT on a pty: answers queries, logs every command with a timestamp.
+
+Values come from files next to the log (fa.txt, fb.txt, st.txt, md.txt, pc.txt,
+ks.txt, swr.txt) so a test can change them while running; FA/MD0/PC set
+commands write them. The CW keyer behaves
+like the FT-710's: KY plays the text from KM (or inline) for its Morse length
+and TX0; does NOT stop it. stuck.txt simulates a key held down by RF on the
+rear KEY jack: "key" = keeps transmitting until PS0;, "bi" = BI0; ends it,
+"nopo" = stays in TX state without output power.
+"""
+import os, sys, time, tty
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_NOCTTY)
+tty.setraw(fd)
+tuner = sys.argv[2] if len(sys.argv) > 2 else 'AC001;'
+state = {'TX': '0', 'ky_end': 0.0, 'bi': '1', 'power': '1'}
+km = {}
+log = open(sys.argv[3] if len(sys.argv) > 3 else 'radio.log', 'a', buffering=1)
+here = os.path.dirname(os.path.abspath(log.name))
+buf = b''
+t0 = time.time()
+
+
+def val(name, default):
+    try:
+        return open(os.path.join(here, name)).read().strip() or default
+    except OSError:
+        return default
+
+
+def tx_now():
+    """The TX state right now, with the keyer and a stuck key taken into account."""
+    if state['ky_end']:
+        stuck = val('stuck.txt', '')
+        if stuck in ('key', 'nopo') or (stuck == 'bi' and state['bi'] == '1'):
+            return '2'
+        if stuck == 'bi' and state['bi'] == '0':
+            state['ky_end'] = 0.0
+            return '0'
+        if time.time() < state['ky_end']:
+            return '2'
+        state['ky_end'] = 0.0
+        return '0'
+    return state['TX']
+
+
+while True:
+    try:
+        buf += os.read(fd, 256)
+    except OSError:                  # the pty went away: the test is over
+        break
+    while b';' in buf:
+        c, buf = buf.split(b';', 1)
+        c = c.decode() + ';'
+        log.write(f'{time.time() - t0:7.3f} {c}\n')
+        r = None
+        if c == 'AC;': r = tuner
+        elif c == 'FA;': r = 'FA%09d;' % int(val('fa.txt', '7107000'))
+        elif c == 'FB;': r = 'FB%09d;' % int(val('fb.txt', '14074000'))
+        elif c == 'ST;': r = 'ST%s;' % val('st.txt', '0')
+        elif c == 'FT;': r = 'FT0;'
+        elif c == 'MD0;': r = 'MD0%s;' % val('md.txt', '1')
+        elif c == 'PC;': r = 'PC%03d;' % int(val('pc.txt', '10'))
+        elif c == 'KS;': r = 'KS%03d;' % int(val('ks.txt', '25'))
+        elif c == 'BI;': r = 'BI%s;' % state['bi']
+        elif c == 'PS;': r = 'PS%s;' % state['power']
+        elif c == 'MX;': r = 'MX0;'
+        elif c == 'VX;': r = 'VX0;'
+        elif c == 'TX;': r = 'TX' + tx_now() + ';'
+        elif c == 'RM5;':
+            # output power: ~100 raw while keyed, none for the "nopo" case (TX state, no RF)
+            on = tx_now() != '0' and val('stuck.txt', '') != 'nopo'
+            r = f'RM5{100 if on else 0:03d}000;'
+        elif c == 'RM6;':
+            raw = int(val('swr.txt', '10'))
+            r = f'RM6{raw if tx_now() != "0" else 0:03d}000;'
+        elif c.startswith('FA') and len(c) == 12: open(os.path.join(here, 'fa.txt'), 'w').write(str(int(c[2:-1])))
+        elif c.startswith('MD0') and len(c) == 5: open(os.path.join(here, 'md.txt'), 'w').write(c[3])
+        elif c.startswith('PC') and len(c) == 6: open(os.path.join(here, 'pc.txt'), 'w').write(str(int(c[2:-1])))
+        elif c.startswith('KM') and len(c) > 4: km[c[2]] = c[3:-1]
+        elif c.startswith('KY') and len(c) >= 4:
+            text = c[4:-1] if ' ' in c else km.get(c[3] if c[2] == '0' else c[2], '')
+            wpm = int(val('ks.txt', '25'))
+            units = sum(4 if ch == ' ' else 10 for ch in text)   # rough: ~10 units per character
+            state['ky_end'] = time.time() + units * 1.2 / wpm + 0.3
+        elif c in ('BI0;', 'BI1;'): state['bi'] = c[2]
+        elif c in ('TX1;', 'TX2;'): state['TX'] = c[2]
+        elif c == 'TX0;': state['TX'] = '0'        # does not stop a running KY message
+        elif c == 'PS0;': state['TX'] = '0'; state['ky_end'] = 0.0; state['power'] = '0'
+        elif c == 'PS1;': state['power'] = '1'
+        if r:
+            os.write(fd, r.encode())

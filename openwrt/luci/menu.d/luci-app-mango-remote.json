@@ -1,0 +1,13 @@
+{
+	"admin/services/mango-remote": {
+		"title": "Radio remote",
+		"order": 60,
+		"action": {
+			"type": "view",
+			"path": "mango-remote"
+		},
+		"depends": {
+			"acl": [ "luci-app-mango-remote" ]
+		}
+	}
+}

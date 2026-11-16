@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+# captures and spot lists: measurement data, not source
+rx*.wav
+rbn_spots.txt
+*.pcap
+*.bak-*
+netcheck/

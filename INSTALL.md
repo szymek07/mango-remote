@@ -1,0 +1,155 @@
+# Installing mango-remote
+
+This turns a small OpenWrt router into a stand-in for Yaesu's SCU-LAN10: the FT-710 plugs into the
+router's USB port, and SCU-LAN10 clients (POTACAT and others) reach the radio over the network.
+
+Use at your own risk: the software keys a transmitter and comes without warranty or liability (see the
+[README](README.md) and `LICENSE`). Test with a dummy load or at low power first.
+
+## What you need
+
+- **A router with OpenWrt and a USB port.** Tested on a GL.iNet GL-MT300N-V2 "Mango" (MT7628, 128 MB RAM,
+  16 MB flash) with OpenWrt 25.12. Other MT7628 routers should work as they are. For other CPUs, change
+  the target in `c/Makefile`.
+- **An FT-710** with its USB cable (type B to type A) to the router.
+- **A ferrite ring on the USB cable** if you transmit with high power. Without one, the USB link can drop
+  through RF.
+- **A Linux or macOS machine for the build** with [Zig](https://ziglang.org/) (built with 0.17) as the C
+  cross compiler, plus `ssh` and `tar`.
+
+## 1. Set up the router
+
+1. Flash OpenWrt (see the [OpenWrt table of hardware](https://openwrt.org/toh/start) for your router).
+   Set a root password and connect the router to your LAN, by cable or as a WiFi client.
+2. Give it a fixed address (a static lease on your main router, or a static IP), so that clients always
+   find it.
+3. Install the packages:
+
+   ```sh
+   # OpenWrt 25.12 and newer (apk)
+   apk update && apk add kmod-usb-audio kmod-usb-serial-cp210x alsa-utils luci rpcd-mod-file
+   # OpenWrt 24.10 and older (opkg)
+   opkg update && opkg install kmod-usb-audio kmod-usb-serial-cp210x alsa-utils luci rpcd-mod-file
+   ```
+
+   `luci` and `rpcd-mod-file` serve the settings page and the phone page. The server itself needs only
+   the first three packages.
+4. Make sure the clock is right: System → System → Time synchronization (NTP client on, your time zone).
+   The WSPR beacon skips its slots without a recent NTP sync.
+5. Set up an SSH key for root (System → Administration → SSH-Keys), so that the deploy script can
+   log in without a password prompt for every step.
+
+## 2. Set up the radio
+
+On the FT-710 (menu names as on the radio):
+
+| Setting | Value | Why |
+|---|---|---|
+| CAT RATE | 38400 bps | the server opens the CAT port at 38400 |
+| SCU-LAN10 | ON | the band scope goes out over USB |
+| SSB MOD SOURCE | AUTO or USB | transmit audio from the network |
+| DATA MOD SOURCE | USB | needed for the WSPR beacon |
+| RPTT SELECT | **not** RTS | RTS keys the radio while the router boots or is off |
+| TX TIME OUT TIMER | 3 min | a backstop; above 2 min if you use the WSPR beacon |
+
+Connect the radio's USB port to the router. After a few seconds the router should show it:
+
+```sh
+ssh root@ROUTER 'ls /dev/ttyUSB*; cat /proc/asound/cards'
+# /dev/ttyUSB0 /dev/ttyUSB1, and a C-Media "USB Audio Device"
+```
+
+## 3. Build
+
+```sh
+git clone <this repository> mango-remote && cd mango-remote
+make -C c                      # or: make -C c ZIG=/path/to/zig
+```
+
+This builds `c/mango-remote-mipsel` and `c/mango-remote-mqtt-mipsel` (static, for the router) and the same two
+programs for your machine (for the tests in `c/test/`).
+
+## 4. Credentials for the clients
+
+Clients log in with a user name and password, as on the real SCU-LAN10. Choose a password of 10 or
+more characters (the real unit's rule) and store it on the router:
+
+```sh
+ssh root@ROUTER 'mkdir -p /etc/mango-remote && umask 077 && cat > /etc/mango-remote/credentials'
+# type the user name, Enter, the password, Enter, then Ctrl+D
+```
+
+Line 1 is the user, line 2 the password. The file stays on the router (mode 600) and survives upgrades.
+
+## 5. Install
+
+```sh
+./openwrt/deploy.sh ROUTER
+```
+
+The script copies the server, the MQTT bridge, the init script, a default `/etc/config/mango-remote` (only
+if there is none yet), the LuCI page and the phone page. It enables the service, restarts it, and adds
+all files to `/etc/sysupgrade.conf`, so that they survive a firmware upgrade. It refuses to run while a
+client is connected (`FORCE=1` overrides; check first that the radio is not keyed).
+
+Check the log:
+
+```sh
+ssh root@ROUTER 'logread -e mango-remote | tail'
+# ... radio serial ports open ... sending TX0; to be safe
+```
+
+## 6. First start
+
+1. Open **LuCI → Services → Radio remote** or the phone page at `http://ROUTER/mango-remote/` and log in
+   with the router's root password. The page should show "Radio link: CAT and audio ok" (or "Radio off").
+2. Connect a client: in POTACAT, choose the Yaesu SCU-LAN10 connection with the router's address, port
+   50000, and the credentials from step 4. Only one client at a time, as on the real unit.
+3. **Transmitting is off by default.** Receive works at once. To allow transmitting, tick "Transmitting
+   allowed" on the page (UCI `allow_tx`). Then every key-down still passes these checks:
+   - the tuner is on (`AC001;`);
+   - the band plan (`band_plan`: `de-a` = Germany class A; `us-e`, `us-a`, `us-g`, `us-t` = USA by licence
+     class, see the README; `none` switches the check off). Set yours first;
+   - the SWR guard (`swr_max`);
+   - the longest PTT (`max_tx`).
+   Test first into a dummy load or at low power.
+
+## Optional
+
+- **WSPR beacon and schedule:** Settings and Schedule tabs on the phone page. You need your callsign
+  and locator, the tuner tuned once on each beacon frequency, and DATA MOD SOURCE = USB. See the README.
+- **Home Assistant:** fill in the MQTT card on the Settings tab (broker, user, password). The radio
+  appears through MQTT discovery as a device with a power switch and sensors.
+- **Device names:** "Name" next to the connected client on the phone page names it by its MAC address.
+- **Access from outside your LAN:** use a VPN (WireGuard, Tailscale and the like). Never forward the
+  ports 50000–50003 or the router's web interface to the internet.
+
+## Update
+
+```sh
+git pull && make -C c && ./openwrt/deploy.sh ROUTER
+```
+
+Your settings in `/etc/config/mango-remote` and the credentials stay as they are.
+
+## Uninstall
+
+```sh
+ssh root@ROUTER '/etc/init.d/mango-remote disable; /etc/init.d/mango-remote stop
+  rm -rf /usr/share/mango-remote /etc/init.d/mango-remote /etc/hotplug.d/ntp/50-mango-remote /www/mango-remote \
+    /www/luci-static/resources/view/mango-remote.js /usr/share/luci/menu.d/luci-app-mango-remote.json \
+    /usr/share/rpcd/acl.d/luci-app-mango-remote.json /etc/config/mango-remote /etc/mango-remote
+  sed -i "/mango-remote/d" /etc/sysupgrade.conf'
+```
+
+## Troubleshooting
+
+| Symptom | Cause / fix |
+|---|---|
+| Client gets no answer at login | wrong user or password (the protocol does not reject, it stays silent), or another client is connected |
+| "Audio missing" while the radio is on | the C-Media codec is not there: check the cable, then `cat /proc/asound/cards` |
+| Crackling transmit audio | the init script unbinds EHCI so the radio runs over OHCI; check `logread` for errors at that step |
+| Transmit refused | the reason is in the status ("last refusal") and in `logread -e mango-remote`: tuner off, out of band, SWR |
+| USB link drops while transmitting | RF on the USB cable: ferrite rings, shorter cable |
+| No band scope | radio menu SCU-LAN10 = ON |
+| Beacon skips slots | no NTP sync in the last 30 minutes, a client is connected, or the radio is keyed |

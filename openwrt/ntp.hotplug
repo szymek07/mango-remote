@@ -1,0 +1,9 @@
+# /etc/hotplug.d/ntp/50-mango-remote: busybox ntpd reports here on every clock step,
+# stratum change and every 11 min, but never marks the kernel clock synced.
+# The WSPR beacon in mango-remote transmits only while this file is fresh (< 30 min).
+case "$ACTION" in
+	step|stratum|periodic)
+		[ -n "$stratum" ] && [ "$stratum" -lt 16 ] 2>/dev/null && touch /tmp/mango-remote.ntp ;;
+	unsync)
+		rm -f /tmp/mango-remote.ntp ;;
+esac

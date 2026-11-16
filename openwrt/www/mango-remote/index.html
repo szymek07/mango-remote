@@ -1,0 +1,985 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f4f5f7">
+<script>
+  /* theme before first paint: "light" | "dark" | auto (follows the system) */
+  (function () {
+    var t = null; try { t = localStorage.getItem('mango-remote-theme'); } catch (e) {}
+    if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+  })();
+</script>
+<title>Radio remote</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="manifest.webmanifest">
+<!--
+  Phone page for mango-remote, served by the router's uhttpd at /mango-remote/.
+  Talks to rpcd over /ubus (JSON-RPC) with a root session, like LuCI:
+  reads /tmp/mango-remote.status, writes /tmp/mango-remote.ctl (power on|power off|unkey|
+  wspr send N K HZ,HZ|wspr cancel), reads and sets the UCI config mango-remote.main.
+  Nothing here sends CAT itself.
+-->
+<style>
+:root {
+  --bg: #f4f5f7; --card: #ffffff; --text: #16191d; --muted: #616a75; --line: #dde1e6;
+  --accent: #1f6feb; --accent-text: #ffffff; --ok: #1a7f37; --warn: #9a6700; --bad: #cf222e;
+  --bad-bg: #ffebe9; --field: #f6f8fa;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #14171c; --card: #1d2128; --text: #e6e9ed; --muted: #9aa4af; --line: #2e343d;
+    --accent: #4c8dff; --accent-text: #0b0d10; --ok: #3fb950; --warn: #d29922; --bad: #f85149;
+    --bad-bg: #3a1d1f; --field: #161a20;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #14171c; --card: #1d2128; --text: #e6e9ed; --muted: #9aa4af; --line: #2e343d;
+  --accent: #4c8dff; --accent-text: #0b0d10; --ok: #3fb950; --warn: #d29922; --bad: #f85149;
+  --bad-bg: #3a1d1f; --field: #161a20;
+}
+:root { color-scheme: light dark; }
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; touch-action: manipulation; }   /* no double-tap zoom on fast taps (iOS) */
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  padding: max(12px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom));
+}
+main { max-width: 560px; margin: 0 auto; }
+header { display: flex; align-items: center; justify-content: space-between; margin: 4px 0 12px; }
+h1 { font-size: 20px; margin: 0; }
+h2 { font-size: 15px; margin: 0 0 10px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; margin-bottom: 12px; }
+.big { font-size: 26px; font-weight: 700; }
+.row { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; border-top: 1px solid var(--line); }
+.row:first-of-type { border-top: 0; }
+.row span:first-child { color: var(--muted); }
+.row span:last-child { text-align: right; overflow-wrap: anywhere; }
+.ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+.pill { display: inline-block; padding: 2px 10px; border-radius: 99px; font-size: 13px; font-weight: 600; border: 1px solid currentColor; }
+button, .btn {
+  font: inherit; font-weight: 600; border-radius: 10px; border: 1px solid var(--line);
+  background: var(--field); color: var(--text); padding: 12px 14px; min-height: 48px; cursor: pointer;
+  text-decoration: none; display: inline-flex; align-items: center; justify-content: center;
+}
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+button.danger { background: var(--bad); border-color: var(--bad); color: #fff; }
+button:disabled { opacity: .45; cursor: default; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.stack > * + * { margin-top: 10px; }
+label { display: block; font-size: 14px; color: var(--muted); margin-bottom: 4px; }
+input[type=text], input[type=number], input[type=password], select {
+  width: 100%; font: inherit; color: var(--text); background: var(--field);
+  border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; min-height: 46px;
+}
+.stepper { display: grid; grid-template-columns: 56px 1fr 56px; gap: 8px; align-items: center; }
+.stepper output { text-align: center; font-size: 26px; font-weight: 700; }
+.bands { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.bands label { margin: 0; }
+.bands input { position: absolute; opacity: 0; pointer-events: none; }
+.bands span {
+  display: flex; align-items: center; justify-content: center; min-height: 44px; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--field); color: var(--text); font-weight: 600;
+}
+.bands input:checked + span { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.bands input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+.switch { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; }
+.switch input { width: 24px; height: 24px; accent-color: var(--accent); }
+.bar { height: 8px; border-radius: 99px; background: var(--line); overflow: hidden; margin-top: 8px; }
+.bar i { display: block; height: 100%; background: var(--bad); width: 0; transition: width .5s linear; }
+.note { font-size: 14px; color: var(--muted); margin: 8px 0 0; }
+.alert { background: var(--bad-bg); color: var(--bad); border-radius: 10px; padding: 10px 12px; font-size: 14px; }
+#toast {
+  position: fixed; left: 16px; right: 16px; bottom: max(16px, env(safe-area-inset-bottom)); max-width: 528px; margin: 0 auto;
+  background: var(--text); color: var(--bg); border-radius: 12px; padding: 12px 14px; font-size: 15px;
+  opacity: 0; transform: translateY(8px); transition: opacity .2s, transform .2s; pointer-events: none;
+}
+#toast.show { opacity: 1; transform: none; }
+[hidden] { display: none !important; }
+#map { height: 320px; border-radius: 10px; border: 1px solid var(--line); z-index: 0; }
+header { gap: 10px; }
+header h1 { flex: 0 0 auto; }
+@media (max-width: 420px) { header h1 { font-size: 18px; } }
+.hbtns { display: flex; gap: 8px; margin-left: auto; }
+button.small { min-height: 36px; padding: 6px 12px; }
+.status { min-height: 32px; padding: 4px 12px; border-radius: 99px; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 48vw; }
+.status.on-air { background: var(--bad); border-color: var(--bad); color: #fff; }
+.status.rx { color: var(--ok); } .status.off { color: var(--muted); } .status.problem { color: var(--bad); }
+/* tabs: a bottom bar on phones, a segmented row above the left column on a desktop */
+#tabs {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; display: grid; grid-template-columns: repeat(4, 1fr);
+  background: var(--card); border-top: 1px solid var(--line); padding: 6px 8px max(6px, env(safe-area-inset-bottom));
+}
+#tabs button { border: 0; background: none; min-height: 44px; color: var(--muted); font-size: 15px; border-radius: 10px; }
+#tabs button.active { color: var(--accent); background: var(--field); }
+body.app { padding-bottom: 96px; }
+.panel { display: none; }
+.panel.active { display: block; }
+#saveBar {
+  position: fixed; left: 12px; right: 12px; bottom: calc(68px + env(safe-area-inset-bottom)); z-index: 21; max-width: 536px; margin: 0 auto;
+  display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 14px; border-radius: 14px;
+  background: var(--text); color: var(--bg); box-shadow: 0 4px 18px rgba(0,0,0,.25);
+}
+#saveBar[hidden] { display: none; }
+#saveText { flex: 1; font-size: 15px; }
+#saveBar #discard { background: transparent; color: var(--bg); border-color: color-mix(in srgb, var(--bg) 40%, transparent); }
+#toast { bottom: calc(132px + env(safe-area-inset-bottom)); }
+@media (min-width: 900px) {
+  body { padding: 20px 24px 32px; }
+  body.app { padding-bottom: 32px; }
+  main { max-width: 1240px; }
+  #login { max-width: 420px; margin: 40px auto; }
+  #app { display: grid; gap: 0 16px; align-items: start; grid-template-columns: minmax(360px, 440px) minmax(0, 1fr); grid-template-rows: auto 1fr; }
+  #tabs { position: static; grid-column: 1; grid-template-columns: repeat(3, 1fr); border: 1px solid var(--line); border-radius: 14px; padding: 4px; margin-bottom: 12px; }
+  #tabs button[data-tab="spots"] { display: none; }
+  .panel { grid-column: 1; }
+  .panel[data-panel="spots"] { display: block; grid-column: 2; grid-row: 1 / span 2; }
+  #saveBar { left: auto; right: 24px; bottom: 24px; width: 420px; }
+  #toast { bottom: 24px; }
+  #map { height: 480px; }
+  .bands { grid-template-columns: repeat(6, 1fr); }
+}
+@media (min-width: 1400px) { #map { height: 560px; } }
+.times { display: flex; flex-wrap: wrap; gap: 6px; }
+.times button { min-height: 36px; padding: 4px 10px; font-variant-numeric: tabular-nums; }
+.times button::after { content: " ×"; color: var(--muted); }
+.spots { width: 100%; border-collapse: collapse; font-size: 14px; }
+.spots th { text-align: left; color: var(--muted); font-weight: 600; padding: 6px 4px; border-bottom: 1px solid var(--line); }
+.spots td { padding: 7px 4px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.spots td.n, .spots th.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.spots small { color: var(--muted); }
+.spots button.rxlink { all: unset; cursor: pointer; font-weight: 600; color: var(--accent); }
+.spots button.rxlink:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.spots tr.sel td { background: var(--field); }
+.spots.filtered tr[data-rx]:not(.sel) { opacity: .45; }
+.rxbanner { display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 12px; border-radius: 10px; background: var(--field); border: 1px solid var(--line); font-size: 14px; }
+.rxbanner span { flex: 1; }
+.rxbanner button { min-height: 36px; padding: 4px 12px; }
+.spots tr.run td { padding-top: 14px; font-weight: 600; color: var(--muted); border-bottom: 2px solid var(--line); }
+.leaflet-container { background: var(--field); font: inherit; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Radio remote</h1>
+    <button id="topStatus" class="status" hidden aria-label="radio state">…</button>
+    <div class="hbtns">
+      <button id="theme" class="small" aria-label="colour theme" title="Colour theme">Auto</button>
+    </div>
+  </header>
+
+  <section id="login" class="card stack" hidden>
+    <h2>Router login</h2>
+    <form id="loginForm" class="stack">
+      <div><label for="pw">Password (root)</label><input id="pw" type="password" autocomplete="current-password" required></div>
+      <button class="primary" style="width:100%">Log in</button>
+      <p id="loginErr" class="alert" hidden></p>
+    </form>
+  </section>
+
+  <div id="app" hidden>
+    <nav id="tabs" aria-label="sections">
+      <button data-tab="radio">Radio</button>
+      <button data-tab="spots">Spots</button>
+      <button data-tab="sched">Schedule</button>
+      <button data-tab="settings">Settings</button>
+    </nav>
+
+    <!-- ===== Radio: state, power, unkey, send WSPR now ===== -->
+    <div class="panel" data-panel="radio">
+      <section class="card">
+        <h2>Radio</h2>
+        <div id="txState" class="big">…</div>
+        <div id="txBarWrap" class="bar" hidden><i id="txBar"></i></div>
+        <div id="statusRows" style="margin-top:8px"></div>
+        <div class="grid3" style="margin-top:12px">
+          <button id="pwrOn">Radio on</button>
+          <button id="pwrOff">Radio off</button>
+          <button id="unkey" class="danger">Unkey</button>
+        </div>
+      </section>
+
+      <section class="card stack">
+        <h2>Send WSPR now</h2>
+        <div id="beaconInfo"></div>
+        <div>
+          <label>Bands – in turn, starting with the first; tune the tuner once on each</label>
+          <div id="bands" class="bands"></div>
+          <p id="extraFreqs" class="note" hidden></p>
+        </div>
+        <div class="grid2">
+          <div>
+            <label>Transmissions</label>
+            <div class="stepper">
+              <button id="nMinus" aria-label="fewer">−</button>
+              <output id="nOut">1</output>
+              <button id="nPlus" aria-label="more">+</button>
+            </div>
+          </div>
+          <div>
+            <label for="every">One every</label>
+            <select id="every">
+              <option value="1">2 min</option>
+              <option value="2">4 min</option>
+              <option value="3">6 min</option>
+              <option value="5">10 min</option>
+            </select>
+          </div>
+        </div>
+        <div class="switch"><span>Switch the radio off afterwards</span><input id="offAfter" type="checkbox"></div>
+        <p id="plan" class="note" style="margin:0"></p>
+        <div class="grid2">
+          <button id="send" class="primary">Send</button>
+          <button id="stop">Stop</button>
+        </div>
+        <p id="nextSched" class="note" style="margin:0"></p>
+      </section>
+    </div>
+
+    <!-- ===== Spots: heard by (always visible on the right on a desktop) ===== -->
+    <div class="panel" data-panel="spots">
+      <section class="card stack">
+        <h2>Heard by</h2>
+        <div class="grid2">
+          <select id="period" aria-label="period">
+            <option value="last">Last transmission</option>
+            <option value="2">Last 2 hours</option>
+            <option value="24" selected>Last 24 hours</option>
+            <option value="168">Last 7 days</option>
+          </select>
+          <button id="spotsLoad">Refresh</button>
+        </div>
+        <div id="spotsSummary" class="note" style="margin:0"></div>
+        <div id="rxBanner" class="rxbanner" hidden></div>
+        <div id="map" hidden></div>
+        <div id="spotsList"></div>
+        <p class="note">Spots from wspr.live; receivers upload them 2–5 min after a transmission.</p>
+        <a id="spots" class="btn" style="width:100%" target="_blank" rel="noopener">Raw data on wspr.live</a>
+      </section>
+    </div>
+
+    <!-- ===== Schedule ===== -->
+    <div class="panel" data-panel="sched">
+      <section class="card stack">
+        <h2>Schedule</h2>
+        <div id="schedInfo" class="note" style="margin:0"></div>
+        <div class="switch"><span>Schedule on</span><input id="c_wspr_sched_enabled" type="checkbox"></div>
+        <div class="switch"><span>Switch the radio on before, off after</span><input id="c_wspr_sched_power" type="checkbox"></div>
+        <div>
+          <label>Times (local, even minutes – WSPR slots); one transmission each</label>
+          <div id="schedTimes" class="times"></div>
+        </div>
+        <div class="grid3">
+          <div><label for="sMin">Every hour at</label><select id="sMin"></select></div>
+          <div><label for="sFrom">from</label><select id="sFrom"></select></div>
+          <div><label for="sTo">to</label><select id="sTo"></select></div>
+        </div>
+        <div class="grid2">
+          <button id="sFill">Set these times</button>
+          <button id="sClear">Clear all</button>
+        </div>
+        <div class="grid2">
+          <input id="sOne" type="time" step="120" aria-label="one time">
+          <button id="sAdd">Add time</button>
+        </div>
+        <div>
+          <label>Bands – in turn, one per time; none = the default bands (Settings)</label>
+          <div id="schedBands" class="bands"></div>
+        </div>
+        <p class="note" style="margin:0">“On before, off after”: the radio is switched on 90 s before when it is off, and off again after the slot – only if the schedule switched it on and no client connected meanwhile.</p>
+      </section>
+    </div>
+
+    <!-- ===== Settings ===== -->
+    <div class="panel" data-panel="settings">
+      <section class="card stack">
+        <h2>Station</h2>
+        <div class="switch"><span>Transmitting allowed</span><input id="c_allow_tx" type="checkbox"></div>
+        <div class="grid2">
+          <div><label for="c_swr_max">SWR limit</label><input id="c_swr_max" type="number" inputmode="decimal" min="0" max="10" step="0.1"></div>
+          <div><label for="c_max_tx">Longest PTT (s)</label><input id="c_max_tx" type="number" inputmode="numeric" min="10" max="600" step="1"></div>
+        </div>
+      </section>
+
+      <section class="card stack">
+        <h2>WSPR beacon</h2>
+        <div class="switch"><span>Beacon on</span><input id="c_wspr_enabled" type="checkbox"></div>
+        <div class="grid2">
+          <div><label for="c_wspr_call">Callsign</label><input id="c_wspr_call" type="text" autocapitalize="characters" autocomplete="off" spellcheck="false"></div>
+          <div><label for="c_wspr_locator">Locator</label><input id="c_wspr_locator" type="text" autocapitalize="characters" autocomplete="off" spellcheck="false"></div>
+        </div>
+        <div class="grid2">
+          <div><label for="c_wspr_power">Power (W)</label><input id="c_wspr_power" type="number" inputmode="numeric" min="5" max="100" step="1"></div>
+          <div><label for="c_wspr_share">Automatic share (%)</label><input id="c_wspr_share" type="number" inputmode="numeric" min="0" max="100" step="1"></div>
+        </div>
+        <div>
+          <label>Default bands – automatic mode, the schedule without own bands, and the first choice on a new phone</label>
+          <div id="defBands" class="bands"></div>
+        </div>
+        <p class="note" style="margin:0">Automatic share 0 % = only when you press Send or by schedule.</p>
+      </section>
+
+      <section class="card stack">
+        <h2>Home Assistant (MQTT)</h2>
+        <div id="mqttInfo" class="note" style="margin:0"></div>
+        <div class="switch"><span>Connect to the broker</span><input id="m_enabled" type="checkbox"></div>
+        <div class="grid2">
+          <div><label for="m_host">Broker</label><input id="m_host" type="text" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="host or address"></div>
+          <div><label for="m_port">Port</label><input id="m_port" type="number" inputmode="numeric" min="1" max="65535" placeholder="1883"></div>
+        </div>
+        <div class="grid2">
+          <div><label for="m_user">User</label><input id="m_user" type="text" autocomplete="off" spellcheck="false" autocapitalize="none"></div>
+          <div><label for="m_password">Password</label><input id="m_password" type="password" autocomplete="new-password" placeholder="unchanged"></div>
+        </div>
+        <div><label for="m_topic">Topic / device id</label><input id="m_topic" type="text" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="ft710"></div>
+        <p class="note" style="margin:0">Home Assistant finds the radio by MQTT discovery (power, on air, SWR, beacon, unkey and WSPR buttons) – it can do what this page can, nothing more.</p>
+      </section>
+      <p class="note">Settings take effect without a restart; a connected client stays connected and a running series goes on. Switching transmitting off ends any transmission.</p>
+      <button id="logout" style="width:100%" hidden>Log out of this page</button>
+    </div>
+  </div>
+</main>
+<div id="saveBar" hidden>
+  <span id="saveText">Unsaved changes</span>
+  <button id="discard" class="small">Discard</button>
+  <button id="save" class="primary small">Save</button>
+</div>
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script>
+'use strict';
+const STATUS = '/tmp/mango-remote.status', CTL = '/tmp/mango-remote.ctl', NOSESSION = '00000000000000000000000000000000';
+const BANDS = [
+  ['160m', 1836600], ['80m', 3568600], ['60m', 5364700], ['40m', 7038600], ['30m', 10138700], ['20m', 14095600],
+  ['17m', 18104600], ['15m', 21094600], ['12m', 24924600], ['10m', 28124600], ['6m', 50293000],
+];
+const WSPR_S = 110.6;
+const $ = id => document.getElementById(id);
+let sid = null, st = null, extra = [], n = 1, pollTimer = null;
+try { sid = localStorage.getItem('mango-remote-sid'); } catch (e) {}
+
+class AuthError extends Error {}
+
+async function ubus(obj, method, args) {
+  const r = await fetch('/ubus', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'call', params: [sid || NOSESSION, obj, method, args || {}] }),
+  });
+  const j = await r.json();
+  if (j.error) { if (j.error.code === -32002) throw new AuthError(); throw new Error(j.error.message); }
+  const [code, data] = j.result;
+  if (code === 6) throw new AuthError();                  /* permission denied: session gone */
+  if (code !== 0) throw new Error(obj + '.' + method + ' failed (' + code + ')');
+  return data || {};
+}
+
+function toast(msg) {
+  const t = $('toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => t.classList.remove('show'), 3000);
+}
+
+function showLogin(msg) {
+  sid = null; try { localStorage.removeItem('mango-remote-sid'); } catch (e) {}
+  clearInterval(pollTimer);
+  $('app').hidden = true; $('logout').hidden = true; $('login').hidden = false;
+  document.body.classList.remove('app'); $('topStatus').hidden = true; $('saveBar').hidden = true;
+  $('loginErr').hidden = !msg; $('loginErr').textContent = msg || '';
+}
+
+async function guarded(fn) {
+  try { return await fn(); }
+  catch (e) { if (e instanceof AuthError) showLogin('Session expired, please log in again.'); else toast(e.message); }
+}
+
+$('loginForm').addEventListener('submit', async ev => {
+  ev.preventDefault();
+  try {
+    sid = null;
+    const d = await ubus('session', 'login', { username: 'root', password: $('pw').value, timeout: 86400 });
+    sid = d.ubus_rpc_session;
+    try { localStorage.setItem('mango-remote-sid', sid); } catch (e) {}
+    $('pw').value = '';
+    start();
+  } catch (e) { showLogin('Login failed.'); }
+});
+$('logout').addEventListener('click', () => guarded(async () => {
+  try { await ubus('session', 'destroy', {}); } catch (e) {}
+  showLogin();
+}));
+
+/* ---- status ---- */
+function row(k, v, cls) {
+  return '<div class="row"><span>' + k + '</span><span' + (cls ? ' class="' + cls + '"' : '') + '>' + v + '</span></div>';
+}
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]); }
+function mhz(hz) { return (hz / 1e6).toFixed(4) + ' MHz'; }
+function mins(s) { return s >= 60 ? Math.floor(s / 60) + ' min ' + (s % 60) + ' s' : s + ' s'; }
+
+async function refresh() {
+  const d = await ubus('file', 'read', { path: STATUS }).catch(e => { if (e instanceof AuthError) throw e; return null; });
+  try { st = d && d.data ? JSON.parse(d.data) : null; } catch (e) { st = null; }
+  /* optional: a failure here (e.g. an older ACL without this file) must not log the user out */
+  const mq = await ubus('file', 'read', { path: '/tmp/mango-remote-mqtt.status' }).catch(() => null);
+  let ms = null; try { ms = mq && mq.data ? JSON.parse(mq.data) : null; } catch (e) {}
+  const mi = $('mqttInfo');
+  if (!ms || ms.state === 'off' || ms.state === 'stopped') { mi.textContent = 'Not connected (off).'; mi.className = 'note'; }
+  else {
+    mi.textContent = (ms.state === 'connected' ? 'Connected: ' : ms.state === 'connecting' ? 'Connecting: ' : 'Problem: ') + ms.detail +
+      (ms.since ? ' · since ' + new Date(ms.since * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) : '');
+    mi.className = 'note ' + (ms.state === 'connected' ? 'ok' : ms.state === 'error' ? 'bad' : 'warn');
+  }
+  render();
+}
+
+function render() {
+  const w = (st && st.wspr) || {};
+  const tx = $('txState'), barWrap = $('txBarWrap');
+  if (!st) {
+    tx.innerHTML = '<span class="bad">Server not running</span>';
+    $('topStatus').hidden = false; $('topStatus').textContent = 'No server'; $('topStatus').className = 'status problem';
+    $('statusRows').innerHTML = ''; barWrap.hidden = true; $('beaconInfo').innerHTML = ''; return;
+  }
+  barWrap.hidden = true;
+  if (st.keyed === 'wspr') {
+    tx.innerHTML = '<span class="bad">WSPR on air</span>';
+    barWrap.hidden = false; $('txBar').style.width = Math.min(100, (w.elapsed_s || 0) / WSPR_S * 100) + '%';
+  } else if (st.keyed === 'ptt') tx.innerHTML = '<span class="bad">PTT ' + st.keyed_s.toFixed(0) + ' s</span>';
+  else if (st.keyed === 'cw') tx.innerHTML = '<span class="bad">CW message</span>';
+  else if (st.power === 'off') tx.innerHTML = '<span style="color:var(--muted)">Radio off</span>';
+  else if (st.power === 'unknown') tx.innerHTML = '<span class="bad">Radio not connected</span>';
+  else tx.innerHTML = '<span class="ok">Receive</span>';
+  /* the same, short, in the header on every tab */
+  const ts = $('topStatus'); ts.hidden = false;
+  const onAir = !!st.keyed;
+  ts.textContent = st.keyed === 'wspr' ? 'WSPR ' + Math.round(w.elapsed_s || 0) + '/111 s' : st.keyed === 'ptt' ? 'PTT ' + st.keyed_s.toFixed(0) + ' s'
+    : st.keyed === 'cw' ? 'CW' : st.power === 'off' ? 'Radio off' : st.power === 'unknown' ? 'No radio' : st.client ? (st.client_prog || st.client_name || 'Client') : 'Receive';
+  ts.className = 'status ' + (onAir ? 'on-air' : st.power === 'off' ? 'off' : st.power === 'unknown' ? 'problem' : 'rx');
+
+  let rows = '';
+  rows += row('Client', st.client
+    ? '<strong>' + esc([st.client_prog, st.client_name].filter(Boolean).join(' · ') || 'unknown client') + '</strong> · ' + esc(st.client) +
+      ' · ' + Math.round(st.session_s / 60) + ' min' +
+      (st.client_mac ? ' <button class="small" id="nameClient" style="min-height:30px;padding:2px 10px">' + (st.client_name ? 'Rename device' : 'Name device') + '</button>' : '')
+    : 'none', st.client ? 'warn' : '');
+  rows += row('Transmitting', st.allow_tx ? 'allowed' : 'blocked', st.allow_tx ? '' : 'warn');
+  if (!st.serial) rows += row('Radio link', 'no USB serial port (cable?)', 'bad');
+  else if (st.power === 'on') rows += row('Radio link', st.codec ? 'CAT and audio ok' : 'CAT ok · audio missing', st.codec ? '' : 'bad');
+  if (st.keyed) rows += row('SWR', st.swr_last.toFixed(2) + ' (peak ' + st.swr_peak.toFixed(2) + ')', st.swr_last > 2 ? 'warn' : '');
+  if (st.last_refusal && st.last_refusal_age_s >= 0 && st.last_refusal_age_s < 900)
+    rows += row('Last refusal', esc(st.last_refusal) + ' (' + mins(st.last_refusal_age_s) + ' ago)', 'warn');
+  $('statusRows').innerHTML = rows;
+  if ($('nameClient')) $('nameClient').onclick = () => nameClient(st.client_mac, st.client_name);
+
+  let b = '';
+  if (!w.enabled) { b += row('Beacon', 'off (see settings)', 'warn'); if (w.last) b += row('Why', esc(w.last), 'warn'); }
+  else {
+    b += row('State', esc(w.state) + (st.keyed === 'wspr' ? ' · ' + Math.round(w.elapsed_s) + ' / 111 s' : ''));
+    if (w.state !== 'idle') b += row('Frequency', mhz(w.freq) + ' (' + bandName(w.freq) + ') · ' + (cfg.wspr_power || '?') + ' W');
+    if (w.left > 0) b += row('Queued', w.left + ' · next ' + bandName(w.freq) + ' in ' + mins(Math.max(0, w.next_tx_s)) + (w.series_off ? ' · then radio off' : ''), 'warn');
+    else b += row('Next slot', 'in ' + mins(w.next_slot_s));
+    b += row('Sent since start', w.count);
+    if (w.last) b += row('Last', esc(w.last));
+  }
+  $('beaconInfo').innerHTML = b;
+  renderPlan();
+  const sc = w.schedule || {};
+  if (!sc.times) { $('schedInfo').textContent = 'No schedule active on the router.'; $('nextSched').textContent = 'Schedule: off'; }
+  else {
+    const next = new Date(Date.now() + sc.next_s * 1000);
+    const hm = next.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+    const bands = sc.freqs ? sc.freqs.split(',').map(bandName).join(', ') : '';
+    $('schedInfo').textContent = 'Active: ' + sc.times.split(',').length + ' time(s) a day · next ' + hm + ' (in ' + mins(Math.max(0, sc.next_s)) + ')' +
+      (bands ? ' · ' + bands : '') + (sc.power ? ' · radio on/off around it' : '') + (sc.radio_switched_on ? ' · radio switched on by the schedule' : '');
+    $('nextSched').textContent = 'Next scheduled: ' + hm + (bands ? ' · ' + bands : '') + (sc.power ? ' · radio on/off around it' : '');
+  }
+  $('send').disabled = !w.enabled || !!st.client || st.power === 'unknown';
+  $('send').textContent = st.power === 'off' ? 'Radio on + Send' : 'Send';
+  if (!offTouched) $('offAfter').checked = st.power === 'off';
+  $('stop').disabled = !w.enabled || (!(w.left > 0) && w.state === 'idle');
+  const call = (w.call || cfg.wspr_call || '').toUpperCase();
+  $('spots').hidden = !call;
+  if (call) $('spots').href = 'https://db1.wspr.live/?query=' + encodeURIComponent(
+    "SELECT time, band, rx_sign, rx_loc, distance, snr, drift FROM wspr.rx WHERE tx_sign='" + call.replace(/[^A-Z0-9/]/g, '') +
+    "' AND time > now() - INTERVAL 1 DAY ORDER BY time DESC, distance DESC LIMIT 200 FORMAT PrettyCompactMonoBlock");
+}
+
+/* ---- client names: MAC=name in UCI (list client_name), shown here, in LuCI and in Home Assistant ---- */
+async function nameClient(mac, old) {
+  const name = prompt('Name for the device this connection comes from (e.g. "iPad", "shack PC", or "via VPN" for a VPN router); the program (POTACAT, FT-Control) is recognised by itself. Empty removes the name:', old || '');
+  if (name === null) return;
+  const clean = name.replace(/[|=\n\r]/g, ' ').trim().slice(0, 40);
+  await guarded(async () => {
+    const d = await ubus('uci', 'get', { config: 'mango-remote', section: 'main' });
+    const list = [].concat((d.values || {}).client_name || []).filter(e => !e.toLowerCase().startsWith(mac.toLowerCase() + '='));
+    if (clean) list.push(mac + '=' + clean);
+    await ubus('uci', 'delete', { config: 'mango-remote', section: 'main', option: 'client_name' }).catch(e => { if (e instanceof AuthError) throw e; });
+    if (list.length) await ubus('uci', 'set', { config: 'mango-remote', section: 'main', values: { client_name: list } });
+    await ubus('uci', 'apply', { rollback: false });
+    toast(clean ? 'Named "' + clean + '"' : 'Name removed');
+    setTimeout(() => guarded(refresh), 3000);
+  });
+}
+
+/* ---- control ---- */
+async function ctl(cmd, msg) {
+  await guarded(async () => { await ubus('file', 'write', { path: CTL, data: cmd + '\n' }); toast(msg); setTimeout(() => guarded(refresh), 600); });
+}
+$('pwrOn').addEventListener('click', () => ctl('power on', 'Radio power on sent'));
+$('pwrOff').addEventListener('click', () => { if (confirm('Switch the radio off?')) ctl('power off', 'Radio power off sent'); });
+$('unkey').addEventListener('click', () => ctl('unkey', 'Unkey sent'));
+$('nMinus').addEventListener('click', () => { n = Math.max(1, n - 1); $('nOut').textContent = n; renderPlan(); });
+$('nPlus').addEventListener('click', () => { n = Math.min(30, n + 1); $('nOut').textContent = n; renderPlan(); });
+$('every').addEventListener('change', renderPlan);
+$('send').addEventListener('click', () => guarded(async () => {
+  const k = +$('every').value, f = chosenFreqs();
+  const off = $('offAfter').checked;                   /* read now: switching the radio on below re-renders it */
+  offTouched = true;
+  if (!f.length) { toast('Pick at least one band'); return; }
+  await refresh();
+  if (st && st.power === 'unknown') { toast('No radio on the USB port – cannot send'); return; }
+  if (st && st.power === 'off') {
+    if (!confirm('The radio is off. Switch it on and send?')) return;
+    await ubus('file', 'write', { path: CTL, data: 'power on\n' });
+    /* queue the series only once the radio is up: a slot decided while it boots would end the series */
+    $('send').disabled = true; $('send').textContent = 'Switching on…';
+    for (let i = 0; i < 25 && !(st && st.power === 'on'); i++) { await new Promise(r => setTimeout(r, 1000)); await refresh(); }
+    if (!(st && st.power === 'on')) { toast('The radio did not come on within 25 s – nothing queued'); return; }
+  }
+  await ctl('wspr send ' + n + ' ' + k + ' ' + f.join(',') + (off ? ' off' : ''),
+    n + ' transmission' + (n > 1 ? 's' : '') + ' queued: ' + f.map(bandName).join(', ') + (off ? ' · radio off afterwards' : ''));
+  offTouched = false;
+}));
+/* "off afterwards" follows the radio (ticked while it is off) until the user sets it */
+let offTouched = false;
+$('offAfter').addEventListener('change', () => { offTouched = true; });
+
+function bandName(hz) {
+  const b = BANDS.find(x => String(x[1]) === String(hz));
+  return b ? b[0] : (hz / 1e6).toFixed(4) + ' MHz';
+}
+function chosenFreqs() { return [...$('bands').querySelectorAll('input:checked')].map(i => i.value).concat(extra); }
+
+/* which band goes out when: first slot, then one every K slots, the bands in turn */
+function renderPlan() {
+  const w = (st && st.wspr) || {}, f = chosenFreqs(), k = +$('every').value;
+  if (!w.enabled || !f.length || w.next_slot_s == null) { $('plan').textContent = f.length ? '' : 'Pick at least one band.'; return; }
+  let first = Date.now() + w.next_slot_s * 1000;
+  if (w.next_slot_s < 6 || w.state !== 'idle') first += 120000;     /* this slot is already decided */
+  first = Math.round(first / 60000) * 60000;
+  const hm = t => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  const items = [];
+  for (let i = 0; i < n; i++) items.push(hm(first + i * k * 120000) + ' ' + bandName(f[i % f.length]));
+  const shown = items.length > 6 ? items.slice(0, 5).concat(['…', items[items.length - 1]]) : items;
+  $('plan').textContent = 'Send now: ' + shown.join(' · ');
+}
+$('stop').addEventListener('click', () => ctl('wspr cancel', 'Beacon stopped'));
+
+/* ---- settings ---- */
+let cfg = {};
+function buildBands() {
+  const chips = BANDS.map(([name, hz]) =>
+    '<label><input type="checkbox" value="' + hz + '"><span>' + name + '</span></label>').join('');
+  $('bands').innerHTML = chips;
+  $('schedBands').innerHTML = chips;
+  $('defBands').innerHTML = chips;
+  $('bands').addEventListener('change', () => {          /* remembered on this phone until saved as default */
+    try { localStorage.setItem('mango-remote-bands', JSON.stringify(chosenFreqs())); } catch (e) {}
+    renderPlan();
+  });
+}
+let mcfg = {};
+async function loadConfig() {
+  const d = await ubus('uci', 'get', { config: 'mango-remote', section: 'main' });
+  cfg = d.values || {};
+  mcfg = await ubus('uci', 'get', { config: 'mango-remote', section: 'mqtt' }).then(x => x.values || {}).catch(e => { if (e instanceof AuthError) throw e; return {}; });
+  $('m_enabled').checked = mcfg.enabled === '1';
+  $('m_host').value = mcfg.host || '';
+  $('m_port').value = mcfg.port || '1883';
+  $('m_user').value = mcfg.user || '';
+  $('m_password').value = '';
+  $('m_password').placeholder = mcfg.password ? 'set – leave empty to keep' : 'not set';
+  $('m_topic').value = mcfg.topic || 'ft710';
+  $('c_wspr_enabled').checked = cfg.wspr_enabled === '1';
+  $('c_wspr_call').value = cfg.wspr_call || '';
+  $('c_wspr_locator').value = cfg.wspr_locator || '';
+  $('c_wspr_power').value = cfg.wspr_power || '5';
+  $('c_wspr_share').value = cfg.wspr_share || '0';
+  $('c_allow_tx').checked = cfg.allow_tx === '1';
+  $('c_swr_max').value = cfg.swr_max || '3.0';
+  $('c_max_tx').value = cfg.max_tx || '90';
+  $('c_wspr_sched_enabled').checked = cfg.wspr_sched_enabled === '1';
+  $('c_wspr_sched_power').checked = cfg.wspr_sched_power === '1';
+  schedTimes = [].concat(cfg.wspr_sched_time || []).map(String);
+  const sfq = [].concat(cfg.wspr_sched_freq || []).map(String);
+  $('schedBands').querySelectorAll('input').forEach(i => { i.checked = sfq.includes(i.value); });
+  renderTimes();
+  const defs = [].concat(cfg.wspr_freq || []).map(String);
+  $('defBands').querySelectorAll('input').forEach(i => { i.checked = defs.includes(i.value); });
+  let freqs = defs.slice();
+  try { const mine = JSON.parse(localStorage.getItem('mango-remote-bands') || 'null'); if (Array.isArray(mine) && mine.length) freqs = mine.map(String); } catch (e) {}
+  $('bands').querySelectorAll('input').forEach(i => { i.checked = freqs.includes(i.value); });
+  extra = freqs.filter(f => !BANDS.some(b => String(b[1]) === f));
+  $('extraFreqs').hidden = !extra.length;
+  $('extraFreqs').textContent = 'Also in the list (kept): ' + extra.map(f => (f / 1e6).toFixed(4) + ' MHz').join(', ');
+  defExtra = defs.filter(f => !BANDS.some(b => String(b[1]) === f));
+  snapshot = settingsState(); updateDirty();
+}
+
+/* ---- unsaved changes: one save bar for the schedule and settings tabs ---- */
+let snapshot = '', defExtra = [];
+function defaultFreqs() { return [...$('defBands').querySelectorAll('input:checked')].map(i => i.value).concat(defExtra); }
+function settingsState() {
+  const v = [];
+  document.querySelectorAll('[data-panel="sched"] input, [data-panel="sched"] select, [data-panel="settings"] input')
+    .forEach(i => { if (!/^s(Min|From|To|One)$/.test(i.id)) v.push(i.type === 'checkbox' ? i.checked : i.value); });
+  return JSON.stringify([v, schedTimes]);
+}
+function changes() {
+  if (!snapshot) return 0;
+  const [a, ta] = JSON.parse(snapshot), [b, tb] = JSON.parse(settingsState());
+  return a.filter((x, i) => x !== b[i]).length + (JSON.stringify(ta) !== JSON.stringify(tb) ? 1 : 0);
+}
+function updateDirty() {
+  const c = changes();
+  $('saveBar').hidden = !c;
+  $('saveText').textContent = c + ' unsaved change' + (c > 1 ? 's' : '');
+}
+['sched', 'settings'].forEach(t => {
+  const el = document.querySelector('[data-panel="' + t + '"]');
+  el.addEventListener('input', updateDirty); el.addEventListener('change', updateDirty);
+});
+$('discard').addEventListener('click', () => guarded(loadConfig));
+window.addEventListener('beforeunload', ev => { if (changes()) { ev.preventDefault(); ev.returnValue = ''; } });
+
+function problems() {
+  const p = [];
+  const call = $('c_wspr_call').value.trim(), loc = $('c_wspr_locator').value.trim();
+  const freqs = defaultFreqs();
+  if ($('c_wspr_enabled').checked) {
+    if (!/^[A-Za-z0-9]{3,6}$/.test(call) || !/^([A-Za-z]?[0-9][A-Za-z]|[A-Za-z][A-Za-z][0-9])/.test(call))
+      p.push('Callsign: 3–6 letters and digits, no prefix or suffix.');
+    if (!/^[A-Ra-r]{2}[0-9]{2}([A-Xa-x]{2})?$/.test(loc)) p.push('Locator like FN42 or FN42hn.');
+    if (!freqs.length) p.push('Pick at least one default band.');
+  }
+  const pw = +$('c_wspr_power').value, sh = +$('c_wspr_share').value, swr = +$('c_swr_max').value, mt = +$('c_max_tx').value;
+  if (!(pw >= 1 && pw <= 100)) p.push('Power 1–100 W.');
+  if (!(sh >= 0 && sh <= 100)) p.push('Share 0–100 %.');
+  if (!(swr >= 0 && swr <= 10)) p.push('SWR limit 0–10.');
+  if (!(mt >= 10 && mt <= 600)) p.push('Longest PTT 10–600 s.');
+  if ($('c_wspr_sched_enabled').checked && !schedTimes.length) p.push('Schedule: add at least one time.');
+  const mp = +($('m_port').value || 1883);
+  if ($('m_enabled').checked && !$('m_host').value.trim()) p.push('MQTT: broker address missing.');
+  if (!(mp >= 1 && mp <= 65535)) p.push('MQTT: port 1–65535.');
+  if (!/^[A-Za-z0-9_-]{1,40}$/.test($('m_topic').value.trim() || 'ft710')) p.push('MQTT topic: letters, digits, _ and - only.');
+  if ($('c_wspr_sched_enabled').checked && !$('c_wspr_enabled').checked) p.push('Schedule needs the beacon on.');
+  return { p, call, loc, freqs };
+}
+
+const save = () => guarded(async () => {
+  const { p, call, loc, freqs } = problems();
+  if (p.length) { toast(p.join(' ')); return; }
+  await refresh();
+  const values = {
+    wspr_enabled: $('c_wspr_enabled').checked ? '1' : '0', wspr_call: call.toUpperCase(), wspr_locator: loc,
+    wspr_power: String(Math.round(+$('c_wspr_power').value)), wspr_share: String(Math.round(+$('c_wspr_share').value)),
+    allow_tx: $('c_allow_tx').checked ? '1' : '0', swr_max: String(+$('c_swr_max').value), max_tx: String(Math.round(+$('c_max_tx').value)),
+    wspr_sched_enabled: $('c_wspr_sched_enabled').checked ? '1' : '0', wspr_sched_power: $('c_wspr_sched_power').checked ? '1' : '0',
+  };
+  await ubus('uci', 'set', { config: 'mango-remote', section: 'main', values });
+  await ubus('uci', 'delete', { config: 'mango-remote', section: 'main', option: 'wspr_freq' }).catch(e => { if (e instanceof AuthError) throw e; });
+  if (freqs.length) await ubus('uci', 'set', { config: 'mango-remote', section: 'main', values: { wspr_freq: freqs } });
+  await ubus('uci', 'delete', { config: 'mango-remote', section: 'main', option: 'wspr_sched_time' }).catch(e => { if (e instanceof AuthError) throw e; });
+  if (schedTimes.length) await ubus('uci', 'set', { config: 'mango-remote', section: 'main', values: { wspr_sched_time: schedTimes } });
+  const sf = [...$('schedBands').querySelectorAll('input:checked')].map(i => i.value);
+  await ubus('uci', 'delete', { config: 'mango-remote', section: 'main', option: 'wspr_sched_freq' }).catch(e => { if (e instanceof AuthError) throw e; });
+  if (sf.length) await ubus('uci', 'set', { config: 'mango-remote', section: 'main', values: { wspr_sched_freq: sf } });
+  const mv = {
+    enabled: $('m_enabled').checked ? '1' : '0', host: $('m_host').value.trim(), port: String(Math.round(+($('m_port').value || 1883))),
+    user: $('m_user').value.trim(), topic: $('m_topic').value.trim() || 'ft710',
+  };
+  if ($('m_password').value) mv.password = $('m_password').value;
+  await ubus('uci', 'set', { config: 'mango-remote', section: 'mqtt', values: mv }).catch(async e => {
+    if (e instanceof AuthError) throw e;
+    await ubus('uci', 'add', { config: 'mango-remote', type: 'mqtt', name: 'mqtt', values: mv });   /* older config without the section */
+  });
+  await ubus('uci', 'apply', { rollback: false });       /* commits; the server re-reads its settings file */
+  snapshot = settingsState(); updateDirty();
+  toast('Saved – active in a few seconds');
+  setTimeout(() => guarded(async () => { await loadConfig(); await refresh(); }), 3000);
+});
+$('save').addEventListener('click', save);
+
+/* ---- schedule editing ---- */
+let schedTimes = [];
+const pad = x => String(x).padStart(2, '0');
+function renderTimes() {
+  schedTimes = [...new Set(schedTimes)].sort();
+  setTimeout(updateDirty, 0);
+  $('schedTimes').innerHTML = schedTimes.length
+    ? schedTimes.map(t => '<button data-t="' + t + '" aria-label="remove ' + t + '">' + t + '</button>').join('')
+    : '<span class="note" style="margin:0">No times yet.</span>';
+}
+$('schedTimes').addEventListener('click', ev => {
+  const t = ev.target.closest('button'); if (!t) return;
+  schedTimes = schedTimes.filter(x => x !== t.dataset.t); renderTimes();
+});
+for (let m = 0; m < 60; m += 2) $('sMin').insertAdjacentHTML('beforeend', '<option value="' + m + '">:' + pad(m) + '</option>');
+for (let h = 0; h < 24; h++) {
+  $('sFrom').insertAdjacentHTML('beforeend', '<option value="' + h + '">' + pad(h) + ':00</option>');
+  $('sTo').insertAdjacentHTML('beforeend', '<option value="' + h + '">' + pad(h) + ':00</option>');
+}
+$('sMin').value = '6'; $('sFrom').value = '2'; $('sTo').value = '6';
+$('sFill').addEventListener('click', () => {
+  const m = +$('sMin').value, a = +$('sFrom').value, b = +$('sTo').value;
+  const out = [];
+  for (let h = a; ; h = (h + 1) % 24) { out.push(pad(h) + ':' + pad(m)); if (h === b || out.length >= 24) break; }  /* wraps past midnight */
+  schedTimes = out; renderTimes(); toast(out.length + ' times set – Save to apply');
+});
+$('sClear').addEventListener('click', () => { schedTimes = []; renderTimes(); });
+$('sAdd').addEventListener('click', () => {
+  const v = $('sOne').value; if (!/^\d\d:\d\d$/.test(v)) { toast('Pick a time first'); return; }
+  let [h, m] = v.split(':').map(Number);
+  if (m % 2) { m -= 1; toast('WSPR slots start at even minutes: ' + pad(h) + ':' + pad(m) + ' instead'); }
+  schedTimes.push(pad(h) + ':' + pad(m)); renderTimes();
+});
+
+/* ---- theme toggle: auto -> light -> dark ---- */
+const THEMES = ['auto', 'light', 'dark'];
+function applyTheme(t) {
+  if (t === 'auto') document.documentElement.removeAttribute('data-theme'); else document.documentElement.setAttribute('data-theme', t);
+  $('theme').textContent = t === 'auto' ? 'Auto' : t === 'light' ? 'Light' : 'Dark';
+  const dark = t === 'dark' || (t === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
+  document.querySelector('meta[name=theme-color]').content = dark ? '#14171c' : '#f4f5f7';
+}
+let theme = 'auto'; try { theme = localStorage.getItem('mango-remote-theme') || 'auto'; } catch (e) {}
+applyTheme(theme);
+$('theme').addEventListener('click', () => {
+  theme = THEMES[(THEMES.indexOf(theme) + 1) % 3];
+  try { if (theme === 'auto') localStorage.removeItem('mango-remote-theme'); else localStorage.setItem('mango-remote-theme', theme); } catch (e) {}
+  applyTheme(theme);
+});
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => applyTheme(theme));
+
+/* ---- heard by (wspr.live, called from the browser) ---- */
+const WSPRLIVE = 'https://db1.wspr.live/?query=';
+const BAND = { '-1': 'LF', 0: 'MF', 1: '160m', 3: '80m', 5: '60m', 7: '40m', 10: '30m', 14: '20m', 18: '17m', 21: '15m', 24: '12m', 28: '10m', 50: '6m' };
+let map = null, layer = null, leafletLoading = null, showAllRuns = false, mapPts = [];
+function fitMap() {                        /* also after the spots tab becomes visible: a hidden map has no size */
+  if (!map) return;
+  map.invalidateSize();
+  fillMap();
+  if (mapPts.length > 1) map.fitBounds(mapPts, { padding: [20, 20], maxZoom: 6 }); else if (mapPts.length) map.setView(mapPts[0], 5);
+}
+function fillMap() {                       /* no grey above/below the world: the world is at least as tall as the map */
+  const h = map.getSize().y;
+  if (h) map.setMinZoom(Math.max(0, Math.ceil(Math.log2(h / 256))));
+}
+const RUNS_SHOWN = 3;                      /* transmissions listed before "Show all" */
+
+function loc2ll(l) {                       /* Maidenhead (4 or 6) -> centre lat/lon */
+  l = (l || '').toUpperCase();
+  if (!/^[A-R]{2}[0-9]{2}/.test(l)) return null;
+  let lon = (l.charCodeAt(0) - 65) * 20 - 180 + (+l[2]) * 2;
+  let lat = (l.charCodeAt(1) - 65) * 10 - 90 + (+l[3]);
+  if (/^[A-X]{2}$/.test(l.slice(4, 6))) { lon += (l.charCodeAt(4) - 65) * 5 / 60 + 2.5 / 60; lat += (l.charCodeAt(5) - 65) * 2.5 / 60 + 1.25 / 60; }
+  else { lon += 1; lat += 0.5; }
+  return [lat, lon];
+}
+
+function loadLeaflet() {
+  if (window.L) return Promise.resolve();
+  if (leafletLoading) return leafletLoading;
+  leafletLoading = new Promise((ok, fail) => {
+    const css = document.createElement('link');
+    css.rel = 'stylesheet'; css.href = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css';
+    document.head.appendChild(css);
+    const js = document.createElement('script');
+    js.src = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js';
+    js.onload = ok; js.onerror = () => { leafletLoading = null; fail(new Error('map library not reachable')); };
+    document.head.appendChild(js);
+  });
+  return leafletLoading;
+}
+
+/* wspr.live time (UTC, "YYYY-MM-DD hh:mm:ss") -> local "hh:mm", with the date if not today */
+function localTime(t) {
+  const d = new Date(t.replace(' ', 'T') + 'Z');
+  const hm = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  return d.toDateString() === new Date().toDateString() ? hm : d.toLocaleDateString([], { day: 'numeric', month: 'numeric' }) + ' ' + hm;
+}
+
+function snrColor(snr) { return snr >= -10 ? '#1a7f37' : snr >= -18 ? '#bf8700' : '#cf222e'; }
+
+async function loadSpots() {
+  const call = ((st && st.wspr && st.wspr.call) || cfg.wspr_call || '').toUpperCase().replace(/[^A-Z0-9/]/g, '');
+  if (!call) { $('spotsSummary').textContent = 'No callsign set.'; return; }
+  const per = $('period').value;
+  const when = per === 'last'
+    ? "time = (SELECT max(time) FROM wspr.rx WHERE tx_sign='" + call + "' AND time > now() - INTERVAL 7 DAY)"
+    : 'time > now() - INTERVAL ' + (+per) + ' HOUR';
+  const q = "SELECT toString(time) AS t, band, rx_sign, rx_loc, distance, snr, drift, frequency FROM wspr.rx WHERE tx_sign='" +
+    call + "' AND " + when + ' ORDER BY time DESC, snr DESC, distance DESC LIMIT 1000 FORMAT JSON';
+  $('spotsSummary').textContent = 'Loading…';
+  let rows;
+  try {
+    const r = await fetch(WSPRLIVE + encodeURIComponent(q));
+    if (!r.ok) throw new Error('wspr.live answered ' + r.status);
+    rows = (await r.json()).data;
+  } catch (e) { $('spotsSummary').textContent = 'wspr.live not reachable (' + e.message + ').'; return; }
+
+  /* one line per receiver: best SNR, how often, last heard */
+  const by = new Map();
+  for (const s of rows) {
+    const k = s.rx_sign;
+    const g = by.get(k) || { rx: k, loc: s.rx_loc, km: s.distance, best: -99, n: 0, last: s.t, bands: new Set(), times: new Set() };
+    g.n++; g.best = Math.max(g.best, s.snr); g.bands.add(BAND[s.band] || s.band); g.times.add(s.t);
+    if (s.t > g.last) g.last = s.t;
+    by.set(k, g);
+  }
+  const rx = [...by.values()].sort((a, b) => b.km - a.km);
+  const slots = new Set(rows.map(s => s.t)).size;
+  if (!rows.length) {
+    $('spotsSummary').textContent = 'No spots in this period' + (per === 'last' ? ' (or the last transmission is not uploaded yet).' : '.');
+    $('spotsList').innerHTML = ''; $('map').hidden = true; return;
+  }
+  const lastT = localTime(rows[0].t);
+  const heard = g => { const t = [...g.times].sort().reverse(); return t.slice(0, 4).map(localTime).join(' · ') + (t.length > 4 ? ' …' : ''); };
+  $('spotsSummary').innerHTML = '<strong>' + rows.length + ' spots</strong> by <strong>' + rx.length + ' receivers</strong> from ' +
+    slots + ' transmission' + (slots > 1 ? 's' : '') + ' · farthest ' + rx[0].km.toLocaleString() + ' km · latest ' + esc(lastT);
+  /* every spot, newest transmission first, best SNR first within one transmission */
+  const sorted = rows.slice().sort((a, b) => a.t < b.t ? 1 : a.t > b.t ? -1 : b.snr - a.snr || b.distance - a.distance);
+  let html = '<table class="spots"><thead><tr><th>Receiver</th><th class="n">km</th><th class="n">SNR</th></tr></thead><tbody>';
+  let run = null, runs = 0;
+  const totalRuns = new Set(sorted.map(x => x.t)).size;
+  for (const s of sorted) {
+    if (s.t !== run) {
+      if (++runs > RUNS_SHOWN && !showAllRuns) break;
+      run = s.t;
+      const inRun = sorted.filter(x => x.t === run);
+      html += '<tr class="run"><td colspan="3">' + esc(localTime(run)) + ' · ' + esc(BAND[s.band] || s.band) + ' · ' +
+        inRun.length + ' spot' + (inRun.length > 1 ? 's' : '') + ' · farthest ' + Math.max(...inRun.map(x => x.distance)).toLocaleString() + ' km</td></tr>';
+    }
+    html += '<tr data-rx="' + esc(s.rx_sign) + '"><td><button class="rxlink" data-rx="' + esc(s.rx_sign) + '">' + esc(s.rx_sign) +
+      '</button> <small>' + esc(s.rx_loc) + '</small></td><td class="n">' + s.distance.toLocaleString() +
+      '</td><td class="n" style="color:' + snrColor(s.snr) + '">' + s.snr + '</td></tr>';
+  }
+  html += '</tbody></table>';
+  if (totalRuns > RUNS_SHOWN)
+    html += '<button id="runsToggle" style="width:100%;margin-top:10px">' +
+      (showAllRuns ? 'Show only the last ' + RUNS_SHOWN : 'Show all ' + totalRuns + ' transmissions') + '</button>';
+  $('spotsList').innerHTML = html;
+  if ($('runsToggle')) $('runsToggle').onclick = () => { showAllRuns = !showAllRuns; loadSpots(); };
+
+  spot = { rx, call, heard, home: loc2ll(cfg.wspr_locator) };
+  if (selRx && !by.has(selRx)) setSel(null, 'replace');          /* not heard in this period: back to all */
+
+  try { await loadLeaflet(); } catch (e) { $('map').hidden = true; return; }
+  $('map').hidden = false;
+  if (!map) {
+    map = L.map('map', { worldCopyJump: true, maxBounds: [[-85.05, -1e4], [85.05, 1e4]], maxBoundsViscosity: 1 }).setView([50, 10], 3);
+    map.on('resize', fillMap);
+    map.attributionControl.setPrefix(false);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 12, attribution: '© OpenStreetMap' }).addTo(map);
+  }
+  applySel();
+}
+
+/* ---- one receiver only: tap a callsign (list or map); back = x, the same callsign again, Esc, browser back ---- */
+let spot = { rx: [], call: '', heard: () => '', home: null }, selRx = null;
+function drawMap() {
+  if (!map) return;
+  if (layer) layer.remove();
+  layer = L.layerGroup().addTo(map);
+  const { rx, call, heard, home } = spot, pts = [];
+  if (home) { L.circleMarker(home, { radius: 7, color: '#1f6feb', fillColor: '#1f6feb', fillOpacity: 1 }).bindPopup(esc(call)).addTo(layer); pts.push(home); }
+  for (const g of rx) {
+    if (selRx && g.rx !== selRx) continue;
+    const p = loc2ll(g.loc); if (!p) continue;
+    if (home) L.polyline([home, p], { color: snrColor(g.best), weight: selRx ? 3 : 1, opacity: selRx ? .9 : .5 }).addTo(layer);
+    const m = L.circleMarker(p, { radius: selRx ? 8 : 6, color: '#fff', weight: 1, fillColor: snrColor(g.best), fillOpacity: .9 })
+      .bindPopup('<b>' + esc(g.rx) + '</b> ' + esc(g.loc) + '<br>' + g.km.toLocaleString() + ' km · best ' + g.best + ' dB · ' + g.n + '×<br>' + heard(g))
+      .addTo(layer);
+    if (!selRx) m.on('click', () => setSel(g.rx, 'push'));      /* tap on the map selects as well; the popup then has the times */
+    pts.push(p);
+  }
+  mapPts = pts;
+  if ($('map').offsetWidth) fitMap();
+}
+function applySel() {
+  drawMap();
+  const tbl = document.querySelector('#spotsList table');
+  if (tbl) {
+    tbl.classList.toggle('filtered', !!selRx);
+    tbl.querySelectorAll('tr[data-rx]').forEach(tr => tr.classList.toggle('sel', tr.dataset.rx === selRx));
+  }
+  const b = $('rxBanner'), g = spot.rx.find(x => x.rx === selRx);
+  b.hidden = !g;
+  if (g) b.innerHTML = '<span>Only <strong>' + esc(g.rx) + '</strong> ' + esc(g.loc) + ' · ' + g.km.toLocaleString() + ' km · best ' + g.best +
+    ' dB · ' + g.n + ' spot' + (g.n > 1 ? 's' : '') + '</span><button id="rxAll" aria-label="show all receivers">All ✕</button>';
+  if (g) $('rxAll').onclick = () => setSel(null, 'back');
+}
+/* how: 'push' = new history entry (so Back returns to all), 'replace-push' = switch receiver in that entry,
+   'back' = undo via history, 'replace' = drop it without history */
+function setSel(rxCall, how) {
+  if (how === 'back' && history.state && history.state.rx) { history.back(); return; }   /* popstate does the rest */
+  selRx = rxCall;
+  if (how === 'push') history.pushState({ rx: rxCall }, '', '#rx=' + encodeURIComponent(rxCall));
+  else if (how === 'replace-push') history.replaceState({ rx: rxCall }, '', '#rx=' + encodeURIComponent(rxCall));   /* one Back still returns to all */
+  else if (how === 'replace' || how === 'back') history.replaceState(null, '', location.pathname + location.search);
+  applySel();
+  if (rxCall && !desktop.matches) $('map').scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+window.addEventListener('popstate', ev => { selRx = (ev.state && ev.state.rx) || null; applySel(); });
+$('spotsList').addEventListener('click', ev => {
+  const b = ev.target.closest('button.rxlink'); if (!b) return;
+  if (selRx === b.dataset.rx) setSel(null, 'back'); else setSel(b.dataset.rx, selRx ? 'replace-push' : 'push');
+});
+document.addEventListener('keydown', ev => { if (ev.key === 'Escape' && selRx) setSel(null, 'back'); });
+$('spotsLoad').addEventListener('click', () => { setSel(null, 'back'); loadSpots(); });
+$('period').addEventListener('change', () => { setSel(null, 'back'); loadSpots(); });
+setInterval(() => {                         /* new spots trickle in: refresh every 2 min while visible */
+  if (!document.hidden && sid && !$('app').hidden) loadSpots();
+}, 120000);
+
+/* ---- tabs ---- */
+const desktop = matchMedia('(min-width: 900px)');
+let tab = 'radio'; try { tab = localStorage.getItem('mango-remote-tab') || 'radio'; } catch (e) {}
+function showTab(t) {
+  if (desktop.matches && t === 'spots') t = 'radio';            /* spots stay on the right */
+  tab = t;
+  try { localStorage.setItem('mango-remote-tab', t); } catch (e) {}
+  document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === t));
+  document.querySelectorAll('.panel').forEach(p => p.classList.toggle('active', p.dataset.panel === t));
+  if (t === 'spots' || desktop.matches) setTimeout(fitMap, 50);
+  if (!desktop.matches) window.scrollTo(0, 0);
+}
+document.querySelectorAll('#tabs button').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
+$('topStatus').addEventListener('click', () => showTab('radio'));
+desktop.addEventListener('change', () => showTab(tab));
+
+function start() {
+  document.body.classList.add('app');
+  showTab(tab);
+  $('login').hidden = true; $('app').hidden = false; $('logout').hidden = false;
+  guarded(async () => {
+    await loadConfig(); await refresh();
+    loadSpots();
+    clearInterval(pollTimer);
+    pollTimer = setInterval(() => { if (!document.hidden) guarded(refresh); }, 2000);
+  });
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && sid) guarded(refresh); });
+
+buildBands();
+if (sid) start(); else showLogin();
+</script>
+</body>
+</html>

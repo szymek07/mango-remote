@@ -1,0 +1,157 @@
+#!/bin/sh /etc/rc.common
+# Open SCU-LAN10 stand-in (mango-remote) on OpenWrt: the radio hangs on the USB port.
+# Serial ports are found by USB interface (CP2105 0 = CAT, 1 = RTS held low).
+# Settings: /etc/config/mango-remote (LuCI: Services > Radio remote). Station,
+# beacon and schedule settings reach the running server through
+# /var/run/mango-remote.conf (no restart); scope, audio and buffer settings restart it.
+# Status: /tmp/mango-remote.status, control file /tmp/mango-remote.ctl, NTP sync marker
+# /tmp/mango-remote.ntp (openwrt/ntp.hotplug, for the WSPR beacon). Log: logread -e mango-remote
+START=95
+USE_PROCD=1
+
+_mr_names=
+_mr_name() {  # collects list client_name entries, '|' and newlines dropped from the names
+	local v; v=$(printf '%s' "$1" | tr -d '|\n\r')
+	_mr_names="${_mr_names:+$_mr_names|}$v"
+}
+
+num() {        # $1 value, $2 default: digits and one dot only, else the default
+	case "$1" in
+		''|*[!0-9.]*|*.*.*) echo "$2" ;;
+		*) echo "$1" ;;
+	esac
+}
+
+start_service() {
+	# The MT7628's EHCI garbles full-speed isochronous OUT through the radio's
+	# high-speed hub (TX audio arrived as crackling, 2026-11-15; capture was fine).
+	# Without EHCI the port falls back to OHCI and the radio runs at full speed.
+	[ -e /sys/bus/platform/drivers/ehci-platform/101c0000.ehci ] && \
+		echo 101c0000.ehci > /sys/bus/platform/drivers/ehci-platform/unbind
+
+	# Older installs switched TX on with a flag file: carry it over once.
+	if [ -e /etc/mango-remote/allow-tx ]; then
+		uci -q set mango-remote.main.allow_tx=1 && uci -q commit mango-remote && rm -f /etc/mango-remote/allow-tx
+	fi
+
+	local allow_tx swr_max band_plan scope_div prebuf cap play max_tx
+	local wspr_enabled wspr_call wspr_locator wspr_power wspr_share wspr_freq wspr_freqs
+	local sched_enabled sched_time sched_times sched_power sched_freq sched_freqs
+	local conf=/var/run/mango-remote.conf
+	config_load mango-remote
+	config_get_bool allow_tx main allow_tx 0
+	config_get swr_max main swr_max 3.0
+	config_get band_plan main band_plan de-a
+	config_get scope_div main scope_div 5
+	config_get prebuf main tx_prebuffer_ms 250
+	config_get cap main capture_gain 35
+	config_get play main playback_gain 37
+	config_get max_tx main max_tx 90
+	swr_max=$(num "$swr_max" 3.0); scope_div=$(num "$scope_div" 5); prebuf=$(num "$prebuf" 250)
+	cap=$(num "$cap" 35); play=$(num "$play" 37); max_tx=$(num "$max_tx" 90)
+	prebuf=${prebuf%%.*}; cap=${cap%%.*}; play=${play%%.*}; scope_div=${scope_div%%.*}   # integers
+	case "$band_plan" in de-a|us-e|us-a|us-g|us-t|none) ;; *) band_plan=de-a ;; esac
+	config_get_bool wspr_enabled main wspr_enabled 0
+	config_get wspr_call main wspr_call
+	config_get wspr_locator main wspr_locator
+	config_get wspr_power main wspr_power 5
+	config_get wspr_share main wspr_share 20
+	config_get wspr_freq main wspr_freq
+	wspr_power=$(num "$wspr_power" 5); wspr_share=$(num "$wspr_share" 20)
+	wspr_power=${wspr_power%%.*}; wspr_share=${wspr_share%%.*}
+	wspr_freqs=
+	for f in $wspr_freq; do
+		case "$f" in ''|*[!0-9]*) ;; *) wspr_freqs="${wspr_freqs:+$wspr_freqs,}$f" ;; esac
+	done
+	case "$wspr_call$wspr_locator" in *[!A-Za-z0-9]*) wspr_enabled=0 ;; esac
+	config_get_bool sched_enabled main wspr_sched_enabled 0
+	config_get_bool sched_power main wspr_sched_power 0
+	config_get sched_time main wspr_sched_time
+	sched_times=
+	for t in $sched_time; do
+		case "$t" in [0-2][0-9]:[0-5][0-9]) sched_times="${sched_times:+$sched_times,}$t" ;; esac
+	done
+	config_get sched_freq main wspr_sched_freq
+	sched_freqs=
+	for f in $sched_freq; do
+		case "$f" in ''|*[!0-9]*) ;; *) sched_freqs="${sched_freqs:+$sched_freqs,}$f" ;; esac
+	done
+	[ "$wspr_enabled" = 1 ] || { wspr_call=; sched_times=; }
+	# device names: list client_name 'MAC=name' -> MAC=name|MAC=name
+	local client_name client_names= c
+	config_get client_name main client_name
+	if [ -n "$(config_get main client_name_LENGTH)" ]; then
+		config_list_foreach main client_name _mr_name
+	elif [ -n "$client_name" ]; then
+		_mr_name "$client_name"             # a single entry set as a plain option
+	fi
+	client_names=$_mr_names
+	[ "$sched_enabled" = 1 ] || sched_times=
+
+	# Station, beacon and schedule settings go to a file the server re-reads when
+	# it changes: saving them keeps the server (and a connected client) running.
+	# Only the options on the command line below need a restart.
+	mkdir -p /var/run
+	cat > "$conf.new" <<-EOF
+		allow_tx=$allow_tx
+		swr_max=$swr_max
+		max_tx=$max_tx
+		band_plan=$band_plan
+		wspr_call=$wspr_call
+		wspr_locator=$wspr_locator
+		wspr_freqs=$wspr_freqs
+		wspr_power=$wspr_power
+		wspr_share=$wspr_share
+		wspr_schedule=$sched_times
+		wspr_schedule_freqs=$sched_freqs
+		wspr_schedule_power=$sched_power
+		client_names=$client_names
+	EOF
+	if cmp -s "$conf.new" "$conf"; then rm -f "$conf.new"; else mv "$conf.new" "$conf"; fi
+
+	procd_open_instance
+	# c/mango-remote.c, static mipsel build
+	procd_set_param command /usr/share/mango-remote/mango-remote --credentials /etc/mango-remote/credentials \
+		--config "$conf" --scope-div "$scope_div" --tx-prebuffer-ms "$prebuf" \
+		--mixer-cmd "amixer -q -c Device sset 'Auto Gain Control' off; amixer -q -c Device sset Mic capture $cap; amixer -q -c Device sset Speaker playback $play unmute" \
+		--play-cmd "aplay -q -D plughw:CARD=Device -r 16000 -c 2 -f S16_LE -t raw --buffer-time=600000 --period-time=20000 --start-delay=$((prebuf * 1000))"
+	# local time for the schedule and the log (procd passes no TZ)
+	[ -s /tmp/TZ ] && procd_set_param env TZ="$(cat /tmp/TZ)"
+	procd_set_param respawn 3600 5 0
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+
+	# Home Assistant bridge (c/mango-remote-mqtt.c): a second process, only status and
+	# control file. Its settings file is watched by procd: a change restarts
+	# just this instance.
+	local mq_enabled mq_host mq_port mq_user mq_password mq_topic mqconf=/var/run/mango-remote-mqtt.conf
+	config_get_bool mq_enabled mqtt enabled 0
+	config_get mq_host mqtt host
+	config_get mq_port mqtt port 1883
+	config_get mq_user mqtt user
+	config_get mq_password mqtt password
+	config_get mq_topic mqtt topic ft710
+	mq_port=$(num "$mq_port" 1883); mq_port=${mq_port%%.*}
+	case "$mq_topic" in ''|*[!A-Za-z0-9_-]*) mq_topic=ft710 ;; esac
+	if [ "$mq_enabled" = 1 ] && [ -n "$mq_host" ]; then
+		( umask 077; printf 'host=%s\nport=%s\nuser=%s\npassword=%s\ntopic=%s\n' \
+			"$mq_host" "$mq_port" "$mq_user" "$mq_password" "$mq_topic" > "$mqconf.new" )
+		if cmp -s "$mqconf.new" "$mqconf"; then rm -f "$mqconf.new"; else mv "$mqconf.new" "$mqconf"; fi
+		procd_open_instance mqtt
+		procd_set_param command /usr/share/mango-remote/mango-remote-mqtt --credentials "$mqconf"
+		procd_set_param file "$mqconf"
+		[ -s /tmp/TZ ] && procd_set_param env TZ="$(cat /tmp/TZ)"
+		procd_set_param respawn 3600 10 0
+		procd_set_param stdout 1
+		procd_set_param stderr 1
+		procd_close_instance
+	else
+		rm -f "$mqconf"
+		echo '{"state":"off","detail":"","since":0}' > /tmp/mango-remote-mqtt.status
+	fi
+}
+
+service_triggers() {
+	procd_add_reload_trigger mango-remote
+}
