@@ -687,6 +687,17 @@ static char held[32][64]; static int nheld;
 static void flush_delayed_unkey(void);
 static char cat_rxbuf[512]; static size_t cat_rxn;
 static uint8_t cat_seq;
+/* Replies that are binary rather than ';'-terminated text, from the table a client
+ * sends after login ("putfile catcmd_table"): total length, prefix length, prefix.
+ * The FT-710's E8 reply, for one, is 10674 bytes: "E8", binary, ';'. */
+#define CAT_BIN_MAX 16384
+#define CAT_BIN_CHUNK 4096              /* the size of a scope frame: clients take that much per packet */
+static struct { size_t total, plen; char pfx[16]; } bin_tab[64];
+static int nbin;
+static uint8_t bin_buf[4 + CAT_BIN_MAX]; /* 4 bytes of packet header room, then the reply */
+static size_t bin_n, bin_total;          /* bin_total > 0: a binary reply is being read */
+static int bin_peek;                     /* complete without ';': a ';' right after belongs to it */
+static double bin_t;                     /* last bytes of it came then */
 static uint8_t last_cmd_key[256]; static size_t last_cmd_n; static double last_cmd_t;
 
 static int starts(const char *s, const char *p) { return !strncasecmp(s, p, strlen(p)); }
@@ -1032,15 +1043,51 @@ static void on_radio_reply(const char *r) {
     st.cat_out++;
 }
 
+/* A binary reply is complete: to the client unchanged, in packets of up to
+ * CAT_BIN_CHUNK bytes. The server's own reply handling never sees it. */
+static void bin_done(void) {
+    if (opt.verbose || fp_left > 0) LOG("cat: binary reply %.2s, %zu bytes, to the client", (const char *)bin_buf + 4, bin_n);
+    for (size_t o = 0; o < bin_n; o += CAT_BIN_CHUNK) {
+        size_t k = bin_n - o < CAT_BIN_CHUNK ? bin_n - o : CAT_BIN_CHUNK;
+        uint8_t *p = bin_buf + o;               /* the header goes over the 4 bytes before: already sent */
+        p[0] = ++cat_seq; p[1] = p[2] = p[3] = 0;
+        send_to(P_CAT, M_DATA | M_ACK, p, 4 + k, -1, 0);
+        st.cat_out++;
+    }
+    bin_n = bin_total = 0; bin_peek = 0;
+}
+
 static void on_cat_readable(void) {
     uint8_t b[256];
     ssize_t r = read(cat_fd, b, sizeof b);
     if (r == 0 || (r < 0 && errno != EAGAIN && errno != EINTR)) { serial_lost(r == 0 ? "end of file" : strerror(errno)); return; }
     if (r < 0) return;
+    double t = now();
+    if ((bin_total || bin_peek) && t - bin_t > 3.0) {   /* the rest never came */
+        if (bin_peek) bin_done();
+        else { LOG("cat: binary reply %.2s cut off after %zu of %zu bytes, dropped", (const char *)bin_buf + 4, bin_n, bin_total);
+               bin_n = bin_total = 0; }
+    }
+    bin_t = t;
     for (ssize_t i = 0; i < r; i++) {
+        if (bin_peek) {
+            if (b[i] == ';') { bin_buf[4 + bin_n++] = ';'; bin_done(); continue; }
+            bin_done();                                 /* and this byte starts the next reply */
+        }
+        if (bin_total) {
+            bin_buf[4 + bin_n++] = b[i];
+            if (bin_n == bin_total) { if (b[i] == ';') bin_done(); else { bin_total = 0; bin_peek = 1; } }
+            continue;
+        }
         if (b[i] < 0x20 || b[i] >= 0x7F) continue;      /* the CP2105 sometimes hands over NUL padding */
         if (cat_rxn < sizeof cat_rxbuf - 1) cat_rxbuf[cat_rxn++] = (char)b[i];
-        if (b[i] == ';') { cat_rxbuf[cat_rxn] = 0; on_radio_reply(cat_rxbuf); cat_rxn = 0; }
+        if (b[i] == ';') { cat_rxbuf[cat_rxn] = 0; on_radio_reply(cat_rxbuf); cat_rxn = 0; continue; }
+        for (int e = 0; e < nbin; e++)                  /* the start of a binary reply */
+            if (bin_tab[e].plen == cat_rxn && !memcmp(cat_rxbuf, bin_tab[e].pfx, cat_rxn)) {
+                memcpy(bin_buf + 4, cat_rxbuf, cat_rxn);
+                bin_n = cat_rxn; bin_total = bin_tab[e].total; cat_rxn = 0;
+                break;
+            }
     }
 }
 
@@ -1451,11 +1498,33 @@ static int consttime_eq(const char *a, const char *b) {
  * and waits 3 s for the text "Ready"; then it sends the table as one page
  * (type last, ack wanted) and waits 3 s for the text "Receive". Without these
  * answers it logs out. The table lists the CAT replies that are binary rather
- * than ';'-terminated, one "total length,prefix length,prefix" line each; it is
- * logged here, not used. */
+ * than ';'-terminated, one "total length,prefix length,prefix" line each;
+ * on_cat_readable reads those replies by length (bin_tab). */
 enum { UNIT_TEXT = 0, UNIT_PAGE = 1 };
 enum { PAGE_LAST = 0, PAGE_MORE = 1, PAGE_ACK = 2 };
 static int unit_putfile;                /* "putfile" answered with "Ready": pages expected */
+static int unit_cat_table;              /* and the file is catcmd_table */
+static char unit_file[4096]; static size_t unit_file_n;
+
+static void cat_table_load(const char *t) {
+    nbin = 0;
+    for (const char *l = t; *l && nbin < (int)(sizeof bin_tab / sizeof bin_tab[0]); ) {
+        const char *e = strchr(l, '\n'); size_t ln = e ? (size_t)(e - l) : strlen(l);
+        char line[64]; if (ln >= sizeof line) ln = sizeof line - 1;
+        memcpy(line, l, ln); line[ln] = 0;
+        l += ln + (e ? 1 : 0);
+        char *cr = strchr(line, '\r'); if (cr) *cr = 0;
+        unsigned long total, plen; char pfx[16]; int ok = 1;
+        if (sscanf(line, "%lu,%lu,%15[^,]", &total, &plen, pfx) != 3) continue;   /* a header or an empty line */
+        if (plen < 1 || plen > strlen(pfx) || total <= plen || total > CAT_BIN_MAX) ok = 0;
+        for (size_t i = 0; ok && i < plen; i++) if (pfx[i] < 0x20 || pfx[i] >= 0x7F || pfx[i] == ';') ok = 0;
+        if (!ok) { LOG("ctrl: catcmd_table line \"%s\" not usable, skipped", line); continue; }
+        bin_tab[nbin].total = total; bin_tab[nbin].plen = plen;
+        memcpy(bin_tab[nbin].pfx, pfx, plen); bin_tab[nbin].pfx[plen] = 0;
+        nbin++;
+    }
+    LOG("ctrl: catcmd_table: %d binary CAT replies read by length", nbin);
+}
 
 static void unit_send_text(const char *text) {
     uint8_t b[8 + 256] = { sid };
@@ -1487,7 +1556,8 @@ static void on_unit_data(const struct pkt *p) {
         printable(cmd, sizeof cmd, p->body + 8, p->n - 8 < 255 ? p->n - 8 : 255);
         if (!strncmp(cmd, "putfile ", 8)) {
             LOG("ctrl: \"%s\": answering Ready", cmd);
-            unit_putfile = 1;
+            unit_putfile = 1; unit_file_n = 0;
+            unit_cat_table = !strcmp(cmd + 8, "catcmd_table");
             unit_send_text("Ready");
         } else LOG("ctrl: unit command \"%s\" not known, no answer", cmd);
     } else if (kind == UNIT_PAGE && p->n >= 16) {
@@ -1498,7 +1568,16 @@ static void on_unit_data(const struct pkt *p) {
         printable(text, sizeof text, p->body + 16, len);
         LOG("ctrl: page %u (%u bytes, %s): %s", index, len, type == PAGE_LAST ? "last" : type == PAGE_MORE ? "more follow" : "other", text);
         if (want_ack) unit_send_page_ack(index);
-        if (type == PAGE_LAST && unit_putfile) { unit_putfile = 0; unit_send_text("Receive"); }
+        if (unit_putfile && type <= PAGE_MORE) {
+            size_t k = len < sizeof unit_file - 1 - unit_file_n ? len : sizeof unit_file - 1 - unit_file_n;
+            memcpy(unit_file + unit_file_n, p->body + 16, k); unit_file_n += k;
+        }
+        if (type == PAGE_LAST && unit_putfile) {
+            unit_putfile = 0;
+            unit_file[unit_file_n] = 0;
+            if (unit_cat_table) cat_table_load(unit_file);
+            unit_send_text("Receive");
+        }
     } else LOG("ctrl: unit data of kind %u (%zu bytes) ignored", kind, p->n);
 }
 
@@ -1529,7 +1608,7 @@ static void new_session(const struct sockaddr_in *from, const char *user) {
     pthread_mutex_unlock(&net_lock);
     sid = (uint8_t)(1 + rand() % 255);
     client_on = 1; last_rx = now(); session_start = last_rx; last_tx_seq = -1;
-    client_mac[0] = client_name[0] = 0; client_mac_try = 0; fp_left = 30; unit_putfile = 0;
+    client_mac[0] = client_name[0] = 0; client_mac_try = 0; fp_left = 30; unit_putfile = 0; nbin = 0;
     client_prog[0] = client_first[0] = 0;
     LOG("login from %s as \"%s\": session 0x%02x", inet_ntoa(from->sin_addr), user, sid);
     uint8_t b[14] = { sid, 0, 0, 0, 0, 0, 0, 0 };

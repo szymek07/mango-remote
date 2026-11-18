@@ -70,6 +70,11 @@ while True:
             # output power: ~100 raw while keyed, none for the "nopo" case (TX state, no RF)
             on = tx_now() != '0' and val('stuck.txt', '') != 'nopo'
             r = f'RM5{100 if on else 0:03d}000;'
+        elif c == 'E8;':
+            # binary like the FT-710's: 10674 bytes, "E8", data with ';', NUL and CR/LF in it, ';'
+            data = bytes((i * 37 + 0xB7) & 0xFF for i in range(10671))
+            r = b'E8' + data[:100] + b';\0\r\n' + data[104:] + b';'
+        elif c == 'EX040101;': r = 'EX040101FT-710      ;'
         elif c == 'RM6;':
             raw = int(val('swr.txt', '10'))
             r = f'RM6{raw if tx_now() != "0" else 0:03d}000;'
@@ -90,4 +95,4 @@ while True:
         elif c == 'PS0;': state['TX'] = '0'; state['ky_end'] = 0.0; state['power'] = '0'
         elif c == 'PS1;': state['power'] = '1'
         if r:
-            os.write(fd, r.encode())
+            os.write(fd, r if isinstance(r, bytes) else r.encode())
