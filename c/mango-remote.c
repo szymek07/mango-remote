@@ -1579,9 +1579,21 @@ static void on_packet(int port, const uint8_t *buf, size_t len, const struct soc
     case M_KEEPALIVE:
         send_to(port, M_KEEPALIVE | M_ACK, zero8, 4, p.channel, 0);
         break;
-    case M_SETUP:                                       /* acks carry the request's channel */
+    case M_SETUP: {                                     /* acks carry the request's channel */
+        /* SCU-LAN10 Remote sends every port open twice. A second answer to the
+         * last one (scope) arrives after it stopped reading the ctrl socket; it
+         * stays unread, so WSAAsyncSelect posts no further FD_READ and every
+         * health-check reply is missed: "Control Port: timedout" after ~31 s.
+         * Answer a repeat (same channel and body within 1 s) only once. */
+        static uint8_t last_ch, last_body[32]; static size_t last_n; static double last_t;
+        double t = now();
+        if (p.channel == last_ch && p.n == last_n && p.n <= sizeof last_body &&
+            !memcmp(last_body, p.body, p.n) && t - last_t < 1.0) break;
+        last_ch = p.channel; last_n = p.n < sizeof last_body ? p.n : sizeof last_body;
+        memcpy(last_body, p.body, last_n); last_t = t;
         send_to(port, M_SETUP | M_ACK, zero8, 8, p.channel, 0);
         break;
+    }
     case M_PORT_INIT:
         send_to(port, M_PORT_INIT | M_ACK, zero8, 8, p.channel, 0);
         LOG("%s: port init from %s:%d", PORT_NAME[port], inet_ntoa(from->sin_addr), ntohs(from->sin_port));
