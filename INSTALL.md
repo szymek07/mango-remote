@@ -121,8 +121,12 @@ ssh root@ROUTER 'logread -e mango-remote | tail'
 - **Home Assistant:** fill in the MQTT card on the Settings tab (broker, user, password). The radio
   appears through MQTT discovery as a device with a power switch and sensors.
 - **Device names:** "Name" next to the connected client on the phone page names it by its MAC address.
+- **Listening:** the Listen card on the phone page's Radio tab (port 50080, `listen_port`). Open the
+  page over `http://`, not `https://`.
+- **Switch off when unused:** Settings tab, "Switch the radio off after (min) unused" (`idle_off`,
+  default 30, 0 = never). Only for a radio switched on remotely.
 - **Access from outside your LAN:** use a VPN (WireGuard, Tailscale and the like). Never forward the
-  ports 50000–50003 or the router's web interface to the internet.
+  ports 50000–50003, 50080 or the router's web interface to the internet.
 
 ## Update
 
@@ -152,4 +156,5 @@ ssh root@ROUTER '/etc/init.d/mango-remote disable; /etc/init.d/mango-remote stop
 | Transmit refused | the reason is in the status ("last refusal") and in `logread -e mango-remote`: tuner off, out of band, SWR |
 | USB link drops while transmitting | RF on the USB cable: ferrite rings, shorter cable |
 | No band scope | radio menu SCU-LAN10 = ON |
+| Listen: "Not allowed" or no card | log in on the page again; open it over `http://`; `listen_port` not 0 |
 | Beacon skips slots | no NTP sync in the last 30 minutes, a client is connected, or the radio is keyed |

@@ -162,6 +162,17 @@ body.app { padding-bottom: 96px; }
 .rxbanner span { flex: 1; }
 .rxbanner button { min-height: 36px; padding: 4px 12px; }
 .spots tr.run td { padding-top: 14px; font-weight: 600; color: var(--muted); border-bottom: 2px solid var(--line); }
+input[type=range] { width: 100%; accent-color: var(--accent); min-height: 36px; }
+.grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.rxnow { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.rxnow small { font-size: 16px; color: var(--muted); font-weight: 600; }
+.bands button { min-height: 44px; padding: 4px; border-radius: 10px; }
+.bands button.on { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.spots tr.run td { cursor: pointer; user-select: none; }
+.spots tr.run td::before { content: "▸ "; display: inline-block; width: 1.1em; }
+.spots tr.run.open td::before { content: "▾ "; }
+.spots tr.hid { display: none; }
+.spots.filtered tr.hid.sel { display: table-row; }
 .leaflet-container { background: var(--field); font: inherit; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
@@ -172,7 +183,7 @@ body.app { padding-bottom: 96px; }
     <h1>Radio remote</h1>
     <button id="topStatus" class="status" hidden aria-label="radio state">…</button>
     <div class="hbtns">
-      <button id="theme" class="small" aria-label="colour theme" title="Colour theme">Auto</button>
+      <button id="theme" class="small" aria-label="colour theme" title="Colour theme" style="min-width:48px">Auto</button>
     </div>
   </header>
 
@@ -200,11 +211,31 @@ body.app { padding-bottom: 96px; }
         <div id="txState" class="big">…</div>
         <div id="txBarWrap" class="bar" hidden><i id="txBar"></i></div>
         <div id="statusRows" style="margin-top:8px"></div>
-        <div class="grid3" style="margin-top:12px">
-          <button id="pwrOn">Radio on</button>
-          <button id="pwrOff">Radio off</button>
+        <div class="grid2" style="margin-top:12px">
+          <button id="pwr">Radio on</button>
           <button id="unkey" class="danger">Unkey</button>
         </div>
+      </section>
+
+      <section id="listenCard" class="card stack" hidden>
+        <h2>Listen</h2>
+        <div id="rxNow" class="rxnow">…</div>
+        <div class="grid2">
+          <button id="listen" class="primary">Listen</button>
+          <div><label for="vol">Volume</label><input id="vol" type="range" min="0" max="200" value="100"></div>
+        </div>
+        <div id="tuneBox" class="stack" hidden>
+          <div id="lBands" class="bands"></div>
+          <div class="grid2">
+            <div><label for="lMode">Mode</label><select id="lMode"></select></div>
+            <div><label for="lFreq">Frequency (kHz)</label><input id="lFreq" type="number" inputmode="decimal" step="0.01" min="30" max="75000" enterkeyhint="go"></div>
+          </div>
+          <div>
+            <label id="stepLabel">Step (kHz)</label>
+            <div class="grid4" id="steps"></div>
+          </div>
+        </div>
+        <p id="listenInfo" class="note" style="margin:0">The receiver in this browser, 8 kHz, about half a second behind.</p>
       </section>
 
       <section class="card stack">
@@ -258,6 +289,7 @@ body.app { padding-bottom: 96px; }
           <button id="spotsLoad">Refresh</button>
         </div>
         <div id="spotsSummary" class="note" style="margin:0"></div>
+        <div id="bandStats"></div>
         <div id="rxBanner" class="rxbanner" hidden></div>
         <div id="map" hidden></div>
         <div id="spotsList"></div>
@@ -307,6 +339,8 @@ body.app { padding-bottom: 96px; }
           <div><label for="c_swr_max">SWR limit</label><input id="c_swr_max" type="number" inputmode="decimal" min="0" max="10" step="0.1"></div>
           <div><label for="c_max_tx">Longest PTT (s)</label><input id="c_max_tx" type="number" inputmode="numeric" min="10" max="600" step="1"></div>
         </div>
+        <div><label for="c_idle_off">Switch the radio off after (min) unused, 0 = never</label><input id="c_idle_off" type="number" inputmode="numeric" min="0" max="1440" step="1"></div>
+        <p class="note" style="margin:0">Only a radio switched on from here (this page, Home Assistant, the schedule or a client); one switched on at the radio stays on. Unused: no client, nobody listening, no transmission, no frequency change.</p>
       </section>
 
       <section class="card stack">
@@ -389,7 +423,7 @@ function toast(msg) {
 function showLogin(msg) {
   sid = null; try { localStorage.removeItem('mango-remote-sid'); } catch (e) {}
   clearInterval(pollTimer);
-  $('app').hidden = true; $('logout').hidden = true; $('login').hidden = false;
+  $('app').hidden = true; $('logout').hidden = true; $('login').hidden = false; listenStop();
   document.body.classList.remove('app'); $('topStatus').hidden = true; $('saveBar').hidden = true;
   $('loginErr').hidden = !msg; $('loginErr').textContent = msg || '';
 }
@@ -469,13 +503,21 @@ function render() {
       ' · ' + Math.round(st.session_s / 60) + ' min' +
       (st.client_mac ? ' <button class="small" id="nameClient" style="min-height:30px;padding:2px 10px">' + (st.client_name ? 'Rename device' : 'Name device') + '</button>' : '')
     : 'none', st.client ? 'warn' : '');
-  rows += row('Transmitting', st.allow_tx ? 'allowed' : 'blocked', st.allow_tx ? '' : 'warn');
+  if (!st.allow_tx) rows += row('Transmitting', 'blocked (Settings)', 'warn');
   if (!st.serial) rows += row('Radio link', 'no USB serial port (cable?)', 'bad');
   else if (st.power === 'on') rows += row('Radio link', st.codec ? 'CAT and audio ok' : 'CAT ok · audio missing', st.codec ? '' : 'bad');
+  if (st.idle_off_s >= 0 && st.power === 'on')
+    rows += row('Switches off', 'in ' + mins(Math.round(st.idle_off_s)) + ' unless used', st.idle_off_s < 300 ? 'warn' : '');
+  if (st.listeners > 0) rows += row('Listening', st.listeners + ' browser' + (st.listeners > 1 ? 's' : ''));
   if (st.keyed) rows += row('SWR', st.swr_last.toFixed(2) + ' (peak ' + st.swr_peak.toFixed(2) + ')', st.swr_last > 2 ? 'warn' : '');
   if (st.last_refusal && st.last_refusal_age_s >= 0 && st.last_refusal_age_s < 900)
     rows += row('Last refusal', esc(st.last_refusal) + ' (' + mins(st.last_refusal_age_s) + ' ago)', 'warn');
   $('statusRows').innerHTML = rows;
+  $('pwr').textContent = st.power === 'off' ? 'Radio on' : st.power === 'unknown' ? 'No radio' : 'Radio off';
+  $('pwr').className = st.power === 'off' ? 'primary' : '';
+  $('pwr').disabled = st.power === 'unknown';
+  $('listenCard').hidden = !st.listen_port;
+  renderListen();
   if ($('nameClient')) $('nameClient').onclick = () => nameClient(st.client_mac, st.client_name);
 
   let b = '';
@@ -532,8 +574,10 @@ async function nameClient(mac, old) {
 async function ctl(cmd, msg) {
   await guarded(async () => { await ubus('file', 'write', { path: CTL, data: cmd + '\n' }); toast(msg); setTimeout(() => guarded(refresh), 600); });
 }
-$('pwrOn').addEventListener('click', () => ctl('power on', 'Radio power on sent'));
-$('pwrOff').addEventListener('click', () => { if (confirm('Switch the radio off?')) ctl('power off', 'Radio power off sent'); });
+$('pwr').addEventListener('click', () => {
+  if (st && st.power === 'off') ctl('power on', 'Radio power on sent');
+  else if (confirm('Switch the radio off?')) ctl('power off', 'Radio power off sent');
+});
 $('unkey').addEventListener('click', () => ctl('unkey', 'Unkey sent'));
 $('nMinus').addEventListener('click', () => { n = Math.max(1, n - 1); $('nOut').textContent = n; renderPlan(); });
 $('nPlus').addEventListener('click', () => { n = Math.min(30, n + 1); $('nOut').textContent = n; renderPlan(); });
@@ -582,6 +626,126 @@ function renderPlan() {
 }
 $('stop').addEventListener('click', () => ctl('wspr cancel', 'Beacon stopped'));
 
+/* ---- listen: 8 kHz mu-law from the router's listen port, played through Web Audio ---- */
+const UL = new Float32Array(256);
+for (let i = 0; i < 256; i++) {
+  const u = ~i & 0xff, e = (u >> 4) & 7, m = u & 15, v = (((m << 3) + 0x84) << e) - 0x84;
+  UL[i] = (u & 0x80 ? -v : v) / 32768;
+}
+let lis = null;
+function listenStop(msg) {
+  if (!lis) return;
+  const l = lis; lis = null;
+  try { l.abort.abort(); } catch (e) {}
+  try { l.ctx.close(); } catch (e) {}
+  $('listen').textContent = 'Listen'; $('listen').className = 'primary';
+  $('tuneBox').hidden = true;
+  $('listenInfo').textContent = msg || 'The receiver in this browser, 8 kHz, about half a second behind.';
+  $('listenInfo').className = 'note' + (msg && msg !== '' ? ' warn' : '');
+}
+const MODE_NAME = { 1: 'LSB', 2: 'USB', 3: 'CW-U', 4: 'FM', 5: 'AM', 6: 'RTTY-L', 7: 'CW-L', 8: 'DATA-L', 9: 'RTTY-U',
+  A: 'DATA-FM', B: 'FM-N', C: 'DATA-U', D: 'AM-N', E: 'PSK', F: 'DATA-FM-N' };
+const SET_MODES = ['LSB', 'USB', 'CW-U', 'CW-L', 'AM', 'FM', 'DATA-U', 'DATA-L', 'RTTY-L', 'RTTY-U'];
+/* band buttons: where a tap tunes to depends on the mode (phone, CW or data part of the band) */
+const LISTEN_BANDS = [
+  ['160m', 1800, 2000, 1850, 1830, 1840], ['80m', 3500, 4000, 3700, 3530, 3573], ['60m', 5250, 5450, 5357, 5354, 5357],
+  ['40m', 7000, 7300, 7100, 7030, 7074], ['30m', 10100, 10150, 10130, 10120, 10136], ['20m', 14000, 14350, 14200, 14030, 14074],
+  ['17m', 18068, 18168, 18130, 18080, 18100], ['15m', 21000, 21450, 21250, 21030, 21074], ['12m', 24890, 24990, 24950, 24900, 24915],
+  ['10m', 28000, 29700, 28500, 28030, 28074], ['6m', 50000, 54000, 50150, 50090, 50313]];
+const isCw = m => m === '3' || m === '7', isData = m => '689ACEF'.includes(m);
+$('lMode').innerHTML = SET_MODES.map(m => '<option>' + m + '</option>').join('');
+$('lBands').innerHTML = LISTEN_BANDS.map((b, i) => '<button data-band="' + i + '">' + b[0] + '</button>').join('');
+let listenOff = false, stepsFor = '';
+/* 14055500 -> "14.055.50" as on the radio's display */
+function fmtFreq(hz) {
+  const k = Math.round(hz / 10), mhz = Math.floor(k / 100000), khz = Math.floor(k / 100) % 1000, ten = k % 100;
+  return mhz + '.' + String(khz).padStart(3, '0') + '.' + String(ten).padStart(2, '0');
+}
+function renderListen() {
+  const on = st.power === 'on', busy = !!st.keyed;
+  $('rxNow').innerHTML = on && st.freq ? fmtFreq(st.freq) + ' <small>MHz · ' + esc(MODE_NAME[st.mode] || st.mode) + '</small>'
+    : on ? '…' : '<small>Radio off</small>';
+  if (document.activeElement !== $('lFreq') && st.freq) $('lFreq').value = (st.freq / 1000).toFixed(2);
+  if (document.activeElement !== $('lMode') && SET_MODES.includes(MODE_NAME[st.mode])) $('lMode').value = MODE_NAME[st.mode];
+  const khz = (st.freq || 0) / 1000;
+  $('lBands').querySelectorAll('button').forEach(b => { const x = LISTEN_BANDS[+b.dataset.band]; b.classList.toggle('on', khz >= x[1] && khz <= x[2]); });
+  const want = isCw(st.mode) ? 'cw' : 'ssb';                 /* CW: 0.1 and 0.5 kHz, else 1 and 5 kHz */
+  if (want !== stepsFor) {
+    stepsFor = want;
+    const st4 = want === 'cw' ? [-0.5, -0.1, 0.1, 0.5] : [-5, -1, 1, 5];
+    $('steps').innerHTML = st4.map(x => '<button data-step="' + x + '">' + (x > 0 ? '+' : '−') + Math.abs(x) + '</button>').join('');
+  }
+  $('tuneBox').querySelectorAll('button, select, input').forEach(b => { b.disabled = !on || busy; });
+  $('tuneBox').hidden = !lis;
+  if (lis && !on && !listenOff) { listenOff = true; $('listenInfo').textContent = 'Radio off: no audio until it is switched on again.'; $('listenInfo').className = 'note warn'; }
+  if (lis && on && listenOff) { listenOff = false; $('listenInfo').textContent = 'Listening.'; $('listenInfo').className = 'note'; }
+}
+function tuneTo(khz) {
+  const hz = Math.round(khz * 1000);
+  if (!(hz >= 30000 && hz <= 75000000)) { toast('Frequency 30 kHz–75 MHz'); return; }
+  if (st) st.freq = hz;                                     /* shown at once; the next status confirms it */
+  renderListen();
+  ctl('tune ' + hz, 'Tuning to ' + fmtFreq(hz) + ' MHz');
+}
+$('lFreq').addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); $('lFreq').blur(); tuneTo(+$('lFreq').value); } });
+$('lFreq').addEventListener('change', () => tuneTo(+$('lFreq').value));
+$('lMode').addEventListener('change', () => ctl('mode ' + $('lMode').value, 'Mode ' + $('lMode').value));
+$('lBands').addEventListener('click', ev => {
+  const b = ev.target.closest('button'); if (!b) return;
+  const x = LISTEN_BANDS[+b.dataset.band];
+  tuneTo(isCw(st.mode) ? x[4] : isData(st.mode) ? x[5] : x[3]);
+});
+$('steps').addEventListener('click', ev => {
+  const b = ev.target.closest('button'); if (!b || !st || !st.freq) return;
+  tuneTo(Math.round(st.freq / 10) / 100 + +b.dataset.step);
+});
+
+const OFF_MSG = 'The radio is off. Switch it on first (Radio on, above).';
+async function listenStart() {
+  if (location.protocol === 'https:') { toast('Listening works over http:// only (the audio port has no TLS)'); return; }
+  if (st && st.power !== 'on') { $('listenInfo').textContent = OFF_MSG; $('listenInfo').className = 'note warn'; toast(OFF_MSG); return; }
+  const AC = window.AudioContext || window.webkitAudioContext;
+  const ctx = new AC();
+  ctx.resume();                                           /* inside the click: iOS needs it there */
+  const gain = ctx.createGain(); gain.gain.value = +$('vol').value / 100; gain.connect(ctx.destination);
+  const abort = new AbortController();
+  lis = { ctx, gain, abort, next: 0, got: 0 };
+  const me = lis;
+  $('listen').textContent = 'Stop'; $('listen').className = '';
+  $('tuneBox').hidden = false;
+  $('listenInfo').textContent = 'Connecting…';
+  try {
+    const r = await fetch('http://' + location.hostname + ':' + st.listen_port + '/rx?sid=' + encodeURIComponent(sid), { signal: abort.signal, cache: 'no-store' });
+    if (r.status === 403) { listenStop('Not allowed: log in again.'); return; }
+    if (r.status === 409) { listenStop(OFF_MSG); return; }
+    if (!r.ok || !r.body) { listenStop('The router sent no audio (' + r.status + ').'); return; }
+    const rd = r.body.getReader();
+    let pend = new Uint8Array(0);
+    for (;;) {
+      const { value, done } = await rd.read();
+      if (done || lis !== me) break;
+      const all = new Uint8Array(pend.length + value.length); all.set(pend); all.set(value, pend.length);
+      const n = all.length - all.length % 800;            /* 100 ms blocks */
+      pend = all.slice(n);
+      for (let o = 0; o < n; o += 800) {
+        const buf = ctx.createBuffer(1, 800, 8000), ch = buf.getChannelData(0);
+        for (let i = 0; i < 800; i++) ch[i] = UL[all[o + i]];
+        const t = ctx.currentTime;
+        if (me.next < t + 0.05) me.next = t + 0.4;        /* start, or after a gap: build up 0.4 s */
+        if (me.next > t + 1.5) continue;                  /* too far behind: drop a block */
+        const src = ctx.createBufferSource(); src.buffer = buf; src.connect(gain); src.start(me.next);
+        me.next += 0.1; me.got++;
+      }
+      if (me.got === 5) $('listenInfo').textContent = 'Listening. Silent while transmitting (the receiver is muted) and while the radio is off.';
+    }
+    if (lis === me) listenStop('The stream ended.');
+  } catch (e) {
+    if (lis === me) listenStop(e.name === 'AbortError' ? '' : 'Connection lost: ' + e.message);
+  }
+}
+$('listen').addEventListener('click', () => { if (lis) listenStop(); else listenStart(); });
+$('vol').addEventListener('input', () => { if (lis) lis.gain.gain.value = +$('vol').value / 100; });
+
 /* ---- settings ---- */
 let cfg = {};
 function buildBands() {
@@ -615,6 +779,7 @@ async function loadConfig() {
   $('c_allow_tx').checked = cfg.allow_tx === '1';
   $('c_swr_max').value = cfg.swr_max || '3.0';
   $('c_max_tx').value = cfg.max_tx || '90';
+  $('c_idle_off').value = cfg.idle_off != null ? cfg.idle_off : '30';
   $('c_wspr_sched_enabled').checked = cfg.wspr_sched_enabled === '1';
   $('c_wspr_sched_power').checked = cfg.wspr_sched_power === '1';
   schedTimes = [].concat(cfg.wspr_sched_time || []).map(String);
@@ -674,6 +839,8 @@ function problems() {
   if (!(sh >= 0 && sh <= 100)) p.push('Share 0–100 %.');
   if (!(swr >= 0 && swr <= 10)) p.push('SWR limit 0–10.');
   if (!(mt >= 10 && mt <= 600)) p.push('Longest PTT 10–600 s.');
+  const io = +$('c_idle_off').value;
+  if (!(io >= 0 && io <= 1440)) p.push('Switch-off time 0–1440 min.');
   if ($('c_wspr_sched_enabled').checked && !schedTimes.length) p.push('Schedule: add at least one time.');
   const mp = +($('m_port').value || 1883);
   if ($('m_enabled').checked && !$('m_host').value.trim()) p.push('MQTT: broker address missing.');
@@ -691,6 +858,7 @@ const save = () => guarded(async () => {
     wspr_enabled: $('c_wspr_enabled').checked ? '1' : '0', wspr_call: call.toUpperCase(), wspr_locator: loc,
     wspr_power: String(Math.round(+$('c_wspr_power').value)), wspr_share: String(Math.round(+$('c_wspr_share').value)),
     allow_tx: $('c_allow_tx').checked ? '1' : '0', swr_max: String(+$('c_swr_max').value), max_tx: String(Math.round(+$('c_max_tx').value)),
+    idle_off: String(Math.round(+$('c_idle_off').value)),
     wspr_sched_enabled: $('c_wspr_sched_enabled').checked ? '1' : '0', wspr_sched_power: $('c_wspr_sched_power').checked ? '1' : '0',
   };
   await ubus('uci', 'set', { config: 'mango-remote', section: 'main', values });
@@ -755,7 +923,14 @@ $('sAdd').addEventListener('click', () => {
 const THEMES = ['auto', 'light', 'dark'];
 function applyTheme(t) {
   if (t === 'auto') document.documentElement.removeAttribute('data-theme'); else document.documentElement.setAttribute('data-theme', t);
-  $('theme').textContent = t === 'auto' ? 'Auto' : t === 'light' ? 'Light' : 'Dark';
+  const SVG = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">';
+  $('theme').innerHTML = SVG + (t === 'auto'
+    ? '<circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/>'
+    : t === 'light'
+      ? '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'
+      : '<path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"/>') + '</svg>';
+  const label = 'Colour theme: ' + (t === 'auto' ? 'as the system' : t) + ' (tap to change)';
+  $('theme').title = label; $('theme').setAttribute('aria-label', label);
   const dark = t === 'dark' || (t === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
   document.querySelector('meta[name=theme-color]').content = dark ? '#14171c' : '#f4f5f7';
 }
@@ -782,7 +957,9 @@ function fillMap() {                       /* no grey above/below the world: the
   const h = map.getSize().y;
   if (h) map.setMinZoom(Math.max(0, Math.ceil(Math.log2(h / 256))));
 }
-const RUNS_SHOWN = 3;                      /* transmissions listed before "Show all" */
+const RUNS_SHOWN = 12;                     /* transmissions listed before "Show all" */
+const openRuns = new Set();                /* transmissions unfolded by a tap (by time) */
+let newestRun = null;
 
 function loc2ll(l) {                       /* Maidenhead (4 or 6) -> centre lat/lon */
   l = (l || '').toUpperCase();
@@ -828,6 +1005,7 @@ async function loadSpots() {
   const q = "SELECT toString(time) AS t, band, rx_sign, rx_loc, distance, snr, drift, frequency FROM wspr.rx WHERE tx_sign='" +
     call + "' AND " + when + ' ORDER BY time DESC, snr DESC, distance DESC LIMIT 1000 FORMAT JSON';
   $('spotsSummary').textContent = 'Loading…';
+  loadBandStats(call, when);
   let rows;
   try {
     const r = await fetch(WSPRLIVE + encodeURIComponent(q));
@@ -857,17 +1035,18 @@ async function loadSpots() {
   /* every spot, newest transmission first, best SNR first within one transmission */
   const sorted = rows.slice().sort((a, b) => a.t < b.t ? 1 : a.t > b.t ? -1 : b.snr - a.snr || b.distance - a.distance);
   let html = '<table class="spots"><thead><tr><th>Receiver</th><th class="n">km</th><th class="n">SNR</th></tr></thead><tbody>';
-  let run = null, runs = 0;
+  let run = null, runs = 0, open = false;
   const totalRuns = new Set(sorted.map(x => x.t)).size;
+  if (sorted.length && sorted[0].t !== newestRun) { if (newestRun) openRuns.delete(newestRun); newestRun = sorted[0].t; openRuns.add(newestRun); }
   for (const s of sorted) {
     if (s.t !== run) {
       if (++runs > RUNS_SHOWN && !showAllRuns) break;
-      run = s.t;
+      run = s.t; open = openRuns.has(run);
       const inRun = sorted.filter(x => x.t === run);
-      html += '<tr class="run"><td colspan="3">' + esc(localTime(run)) + ' · ' + esc(BAND[s.band] || s.band) + ' · ' +
+      html += '<tr class="run' + (open ? ' open' : '') + '" data-run="' + esc(run) + '"><td colspan="3">' + esc(localTime(run)) + ' · ' + esc(BAND[s.band] || s.band) + ' · ' +
         inRun.length + ' spot' + (inRun.length > 1 ? 's' : '') + ' · farthest ' + Math.max(...inRun.map(x => x.distance)).toLocaleString() + ' km</td></tr>';
     }
-    html += '<tr data-rx="' + esc(s.rx_sign) + '"><td><button class="rxlink" data-rx="' + esc(s.rx_sign) + '">' + esc(s.rx_sign) +
+    html += '<tr data-rx="' + esc(s.rx_sign) + '" data-in="' + esc(run) + '"' + (open ? '' : ' class="hid"') + '><td><button class="rxlink" data-rx="' + esc(s.rx_sign) + '">' + esc(s.rx_sign) +
       '</button> <small>' + esc(s.rx_loc) + '</small></td><td class="n">' + s.distance.toLocaleString() +
       '</td><td class="n" style="color:' + snrColor(s.snr) + '">' + s.snr + '</td></tr>';
   }
@@ -890,6 +1069,23 @@ async function loadSpots() {
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 12, attribution: '© OpenStreetMap' }).addTo(map);
   }
   applySel();
+}
+
+/* per band, for the same period: transmissions, spots, receivers, farthest, best SNR (counted by wspr.live) */
+async function loadBandStats(call, when) {
+  const q = "SELECT band, uniq(time) AS tx, count() AS spots, uniq(rx_sign) AS rx, max(distance) AS km, max(snr) AS snr " +
+    "FROM wspr.rx WHERE tx_sign='" + call + "' AND " + when + ' GROUP BY band ORDER BY band FORMAT JSON';
+  let d;
+  try { const r = await fetch(WSPRLIVE + encodeURIComponent(q)); if (!r.ok) throw 0; d = (await r.json()).data; }
+  catch (e) { $('bandStats').innerHTML = ''; return; }
+  if (!d.length) { $('bandStats').innerHTML = ''; return; }
+  let h = '<table class="spots"><thead><tr><th>Band</th><th class="n">Tx</th><th class="n">Spots</th><th class="n">per tx</th>' +
+    '<th class="n">Rx</th><th class="n">km</th><th class="n">SNR</th></tr></thead><tbody>';
+  for (const b of d)
+    h += '<tr><td>' + esc(BAND[b.band] || b.band) + '</td><td class="n">' + b.tx + '</td><td class="n">' + b.spots + '</td><td class="n">' +
+      (b.spots / b.tx).toFixed(1) + '</td><td class="n">' + b.rx + '</td><td class="n">' + (+b.km).toLocaleString() +
+      '</td><td class="n" style="color:' + snrColor(b.snr) + '">' + b.snr + '</td></tr>';
+  $('bandStats').innerHTML = h + '</tbody></table><p class="note" style="margin:4px 0 0">Tx = transmissions heard at least once.</p>';
 }
 
 /* ---- one receiver only: tap a callsign (list or map); back = x, the same callsign again, Esc, browser back ---- */
@@ -939,6 +1135,14 @@ function setSel(rxCall, how) {
 }
 window.addEventListener('popstate', ev => { selRx = (ev.state && ev.state.rx) || null; applySel(); });
 $('spotsList').addEventListener('click', ev => {
+  const h = ev.target.closest('tr.run');
+  if (h) {                                   /* fold or unfold one transmission */
+    const r = h.dataset.run, o = !openRuns.has(r);
+    if (o) openRuns.add(r); else openRuns.delete(r);
+    h.classList.toggle('open', o);
+    $('spotsList').querySelectorAll('tr[data-in]').forEach(tr => { if (tr.dataset.in === r) tr.classList.toggle('hid', !o); });
+    return;
+  }
   const b = ev.target.closest('button.rxlink'); if (!b) return;
   if (selRx === b.dataset.rx) setSel(null, 'back'); else setSel(b.dataset.rx, selRx ? 'replace-push' : 'push');
 });

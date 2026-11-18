@@ -159,6 +159,14 @@ return view.extend({
 		o.datatype = 'range(10,600)';
 		o.placeholder = '90';
 
+		o = s.option(form.Value, 'idle_off', _('Switch off when unused (min)'), _('A radio switched on from here (this page, the phone page, Home Assistant, the schedule or a client) is switched off after this many minutes without a client, a listener, a transmission or a frequency change. One switched on at its front panel stays on. 0 = never.'));
+		o.datatype = 'range(0,1440)';
+		o.placeholder = '30';
+
+		o = s.option(form.Value, 'listen_port', _('Listen port'), _('Receive audio for the phone page\'s Listen button (8 kHz, needs the page login). 0 = off.'));
+		o.datatype = 'or("0",port)';
+		o.placeholder = '50080';
+
 		var b = m.section(form.NamedSection, 'main', 'mango-remote', _('WSPR beacon'),
 			_('One 110.6 s WSPR transmission in some even-minute slots, only while no client is connected and the router clock is NTP-synced. Every transmission passes the same checks as client keying. The radio\'s VFO A frequency, mode and power are put back afterwards. Needs: transmitting allowed, the tuner tuned once on each beacon frequency, the radio\'s TX TIME OUT TIMER above 2 min and DATA MOD SOURCE = USB.'));
 

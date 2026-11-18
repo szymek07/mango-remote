@@ -79,6 +79,7 @@
 #include <limits.h>
 #include <linux/usbdevice_fs.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include <poll.h>
 #include <pthread.h>
@@ -154,7 +155,12 @@ static struct {
     const char *bind, *credentials, *cat, *ptt_port, *rec_cmd, *play_cmd, *mixer_cmd, *alsa_card;
     int base_port, baud, allow_tx, verbose, no_scope, prebuffer_ms, scope_div;
     double max_tx, idle_timeout, swr_max;
+    int listen_port;                    /* 0 = off */
+    const char *listen_auth;            /* checks the page's session for the listen port; "" = no check */
+    double idle_off;                    /* minutes; 0 = never */
 } opt = {
+    .listen_auth = "ubus call session access '{\"ubus_rpc_session\":\"%s\",\"scope\":\"access-group\","
+                   "\"object\":\"luci-app-mango-remote\",\"function\":\"read\"}'",
     .wspr_call = "", .wspr_locator = "", .wspr_freqs = "", .wspr_time_file = "/tmp/mango-remote.ntp", .wspr_schedule = "", .wspr_sched_freqs = "", .config_file = "",
     .wspr_power = 5, .wspr_share = 20, .wspr_level = 0.5,
     .band_plan = "de-a", .status_file = "/tmp/mango-remote.status", .ctl_fifo = "/tmp/mango-remote.ctl",
@@ -461,6 +467,8 @@ static void start_audio(void) {
     LOG("RX audio streaming (16 kHz stereo, 10 ms frames)");
 }
 static void stop_audio(void) { reap(&rec_pid, &rec_fd); }
+static int nlisten;                     /* browsers listening to the receiver (listen port) */
+static void listen_feed(const uint8_t *frame);
 
 static void on_rec_readable(void) {
     for (;;) {
@@ -487,6 +495,7 @@ static void on_rec_readable(void) {
         }
         send_to(P_AUDIO, M_DATA | M_ACK, body, sizeof body, -1, 0);
         st.audio_out++;
+        if (nlisten) listen_feed(rec_buf);
         rec_have = 0;
     }
 }
@@ -780,8 +789,10 @@ static void note_refusal(const char *fmt, ...) {
     LOG("%s", last_refusal);
 }
 
+static void note_power_on(const char *who);
 static void on_cat_cmd(const char *cmd) {
     if (!opt.allow_tx && is_blocked_rx(cmd)) { st.blocked++; note_refusal("CAT blocked (receive only): %s", cmd); return; }
+    if (starts(cmd, "PS1")) note_power_on("the client");
     if (is_key(cmd) || is_cw(cmd)) {                    /* CW transmits too: same tuner check */
         if (delayed_unkey[0]) flush_delayed_unkey();    /* finish the previous unkey first */
         if (pending_key[0]) return;                     /* one key at a time */
@@ -925,8 +936,10 @@ static void key_decide(void) {
 }
 
 static void wspr_on_reply(const char *r);
+static void rs_on_reply(const char *r);
 static void on_radio_reply(const char *r) {
     if (opt.verbose) LOG("CAT < %s", r);
+    rs_on_reply(r);
     wspr_on_reply(r);
     if (!strncmp(r, "RM6", 3) && strlen(r) >= 7 && swr_watching(now())) {
         int raw = (r[3] - '0') * 100 + (r[4] - '0') * 10 + (r[5] - '0');
@@ -1433,7 +1446,8 @@ static void end_session(const char *why) {
     if (!client_on) return;
     LOG("session ended: %s", why);
     unkey("session ended");
-    stop_audio(); stop_play();
+    if (!nlisten) stop_audio();         /* a browser listening keeps the capture */
+    stop_play();
     client_on = 0;
     stop_scope();
     pthread_mutex_lock(&net_lock);
@@ -1444,7 +1458,8 @@ static void end_session(const char *why) {
 
 static void new_session(const struct sockaddr_in *from, const char *user) {
     unkey("new login");
-    stop_audio(); stop_play();
+    if (!nlisten) stop_audio();
+    stop_play();
     client_on = 0; stop_scope();
     pthread_mutex_lock(&net_lock);
     memset(peer_ok, 0, sizeof peer_ok);
@@ -1533,6 +1548,205 @@ static void on_packet(int port, const uint8_t *buf, size_t len, const struct soc
     }
 }
 
+/* ---- radio state seen on the CAT line ---------------------------------------- */
+/* Every reply the radio sends passes here, the client's and the server's own: the
+ * frequency and mode for the Listen card, and front-panel tuning for the idle switch-off. */
+static struct { long fa; char md; } rs = { .md = '2' };
+static double idle_since;               /* the radio was last in use then (idle switch-off) */
+
+static void rs_on_reply(const char *r) {
+    size_t n = strlen(r);
+    if (!strncmp(r, "FA", 2) && n >= 11 && isdigit((unsigned char)r[2])) {
+        long v = atol(r + 2);
+        if (rs.fa && v != rs.fa) idle_since = now();     /* someone tunes (the front panel, too) */
+        rs.fa = v;
+    } else if (!strncmp(r, "MD0", 3) && n == 5) rs.md = r[3];
+}
+
+static int radio_on(double t) {
+    return codec_present() || (ps_answer_t > 0 && t - ps_answer_t < 10 && ps_state == '1');
+}
+
+/* Something transmits or is about to: frequency and mode stay as they are. */
+static int tx_busy(void) {
+    return keyed_at > 0 || pending_key[0] || delayed_unkey[0] || wspr_state != W_IDLE || now() < cw_watch_until;
+}
+
+/* ---- idle switch-off (idle_off) ----------------------------------------------- */
+/* A radio switched on from here (the page, Home Assistant, the schedule or a client's
+ * PS1;) is switched off again after idle_off minutes in which nobody
+ * used it: no client, no browser listening, no transmission or beacon, no
+ * frequency change. A radio switched on at its front panel is never switched off. */
+static int remote_on;                   /* switched on from here since it was last off */
+static double remote_on_at;
+
+static void note_power_on(const char *who) {
+    if (!remote_on && opt.idle_off > 0) LOG("radio switched on by %s: it goes off after %g min unused", who, opt.idle_off);
+    remote_on = 1; remote_on_at = idle_since = now();
+}
+
+static void idle_tick(double t) {
+    if (!radio_on(t)) {
+        if (t - remote_on_at > 30) remote_on = 0;         /* off; in the first 30 s it may still be starting */
+        idle_since = t;
+        return;
+    }
+    if (client_on || nlisten || tx_busy() || wspr_left > 0 || sched_armed || stuck_from > 0) idle_since = t;
+    if (opt.idle_off <= 0 || !remote_on || t - idle_since < opt.idle_off * 60) return;
+    LOG("radio unused for %g min since it was switched on from here: switching it off (PS0;)", opt.idle_off);
+    power_on_second_at = 0;
+    cat_write("PS0;");
+    remote_on = 0; idle_since = t;
+}
+
+static int tcp_listen(int port, const char *what) {
+    int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    int one = 1;
+    if (fd >= 0) setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((uint16_t)port) };
+    inet_pton(AF_INET, opt.bind, &a.sin_addr);
+    if (fd < 0 || bind(fd, (struct sockaddr *)&a, sizeof a) || listen(fd, 4)) {
+        LOG("%s port %d: %s (off)", what, port, strerror(errno));
+        if (fd >= 0) close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+/* ---- listen port: the receiver in the browser ------------------------------------ */
+/* GET /rx?sid=SESSION on --listen-port streams the receive audio as 8 kHz mu-law
+ * (64 kbit/s, audio/basic) until the browser closes it. The session is the phone
+ * page's LuCI login, checked with --listen-auth (ubus session access). Up to three
+ * at a time; the capture runs while anyone listens, with or without a client. */
+#define LISTEN_MAX 3
+static int lis_lfd = -1;
+static struct { int fd, streaming; char in[1024]; size_t n; double t0; char ip[16]; } lis[LISTEN_MAX];
+static int nlis;                        /* connections; nlisten of them are streaming */
+static int16_t dec_hist[31]; static int dec_phase;
+/* 31-tap lowpass (3.5 kHz at 16 kHz, Hamming, Q15) before taking every second sample */
+static const int16_t DEC_FIR[31] = { 54, 26, -80, -103, 122, 298, -90, -640, -171, 1093, 891, -1560, -2632, 1913, 10108, 14310,
+                                     10108, 1913, -2632, -1560, 891, 1093, -171, -640, -90, 298, 122, -103, -80, 26, 54 };
+
+static uint8_t mulaw(int v) {                           /* G.711 mu-law */
+    int sign = v < 0 ? 0x80 : 0;
+    if (v < 0) v = -v;
+    if (v > 32635) v = 32635;
+    v += 0x84;
+    int exp = 7;
+    for (int m = 0x4000; !(v & m) && exp > 0; m >>= 1) exp--;
+    int mant = (v >> (exp + 3)) & 0x0F;
+    return (uint8_t)~(sign | exp << 4 | mant);
+}
+
+static void lis_open_listener(void) {
+    if (opt.listen_port <= 0 || (lis_lfd = tcp_listen(opt.listen_port, "listen")) < 0) return;
+    LOG("listen port %s:%d: receive audio for the phone page (8 kHz mu-law)%s", opt.bind, opt.listen_port,
+        opt.listen_auth[0] ? "" : ", NO session check");
+}
+
+static void lis_close(int i, const char *why) {
+    if (lis[i].streaming) {
+        nlisten--;
+        LOG("listen: %s stopped after %.0f s (%s)", lis[i].ip, now() - lis[i].t0, why);
+        if (!nlisten && !(client_on && peer_ok[P_AUDIO])) stop_audio();
+    }
+    close(lis[i].fd);
+    lis[i] = lis[--nlis];
+}
+
+static void lis_accept(void) {
+    struct sockaddr_in from; socklen_t fl = sizeof from;
+    int fd = accept4(lis_lfd, (struct sockaddr *)&from, &fl, SOCK_NONBLOCK | SOCK_CLOEXEC);
+    if (fd < 0) return;
+    if (nlis >= LISTEN_MAX) {
+        static const char busy[] = "HTTP/1.1 503 Service Unavailable\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        if (send(fd, busy, sizeof busy - 1, MSG_NOSIGNAL) < 0) { /* closing anyway */ }
+        close(fd);
+        return;
+    }
+    int sb = 16384; setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sb, sizeof sb);   /* ~2 s: a slow phone loses audio, the server waits for nobody */
+    memset(&lis[nlis], 0, sizeof lis[nlis]);
+    lis[nlis].fd = fd; lis[nlis].t0 = now();
+    snprintf(lis[nlis].ip, sizeof lis[nlis].ip, "%s", inet_ntoa(from.sin_addr));
+    nlis++;
+}
+
+/* 1 if the page session `sid` (32 hex digits) may read the radio's status. */
+static int lis_session_ok(const char *sid) {
+    if (!opt.listen_auth[0]) return 1;
+    if (strlen(sid) != 32 || strspn(sid, "0123456789abcdef") != 32) return 0;
+    char cmd[512], b[256] = "";
+    snprintf(cmd, sizeof cmd, opt.listen_auth, sid);
+    FILE *p = popen(cmd, "r"); if (!p) return 0;
+    size_t n = fread(b, 1, sizeof b - 1, p); b[n] = 0;
+    pclose(p);
+    const char *a = strstr(b, "\"access\"");
+    if (!a) return 0;
+    a += 8;
+    while (*a == ' ' || *a == ':' || *a == '\t') a++;
+    return !strncmp(a, "true", 4);
+}
+
+static void lis_readable(int i) {
+    char tmp[512];
+    ssize_t r = lis[i].streaming ? recv(lis[i].fd, tmp, sizeof tmp, 0)
+                                 : recv(lis[i].fd, lis[i].in + lis[i].n, sizeof lis[i].in - 1 - lis[i].n, 0);
+    if (r == 0 || (r < 0 && errno != EAGAIN && errno != EINTR)) { lis_close(i, r == 0 ? "closed" : strerror(errno)); return; }
+    if (r < 0 || lis[i].streaming) return;
+    lis[i].n += (size_t)r; lis[i].in[lis[i].n] = 0;
+    if (!strstr(lis[i].in, "\r\n\r\n")) { if (lis[i].n >= sizeof lis[i].in - 1) lis_close(i, "request too long"); return; }
+    char sid[64] = "";
+    const char *q = strstr(lis[i].in, "sid=");
+    int path_ok = !strncmp(lis[i].in, "GET /rx", 7);
+    if (path_ok && q && q < strstr(lis[i].in, "\r\n")) sscanf(q + 4, "%63[0-9a-fA-F]", sid);
+    if (!path_ok || !lis_session_ok(sid)) {
+        static const char no[] = "HTTP/1.1 403 Forbidden\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        if (send(lis[i].fd, no, sizeof no - 1, MSG_NOSIGNAL) < 0) { /* closing anyway */ }
+        LOG("listen: %s refused (no valid page session)", lis[i].ip);
+        lis_close(i, "refused");
+        return;
+    }
+    if (!codec_present()) {                             /* radio off: say so instead of streaming silence */
+        static const char off[] = "HTTP/1.1 409 Conflict\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        if (send(lis[i].fd, off, sizeof off - 1, MSG_NOSIGNAL) < 0) { /* closing anyway */ }
+        lis_close(i, "radio off");
+        return;
+    }
+    static const char ok[] = "HTTP/1.1 200 OK\r\nContent-Type: audio/basic\r\nCache-Control: no-store\r\n"
+                             "Access-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n";
+    if (send(lis[i].fd, ok, sizeof ok - 1, MSG_NOSIGNAL) < 0) { lis_close(i, strerror(errno)); return; }
+    lis[i].streaming = 1; lis[i].t0 = now(); nlisten++;
+    LOG("listen: %s listening (%d now)", lis[i].ip, nlisten);
+    idle_since = now();
+    if (!rec_pid && codec_present()) start_audio();     /* else the main loop starts it once the codec is there */
+}
+
+/* One 10 ms capture frame (16 kHz stereo): the left channel, lowpass, every
+ * second sample, mu-law, to everyone listening. */
+static void listen_feed(const uint8_t *frame) {
+    uint8_t out[FRAME_BYTES / 8];
+    size_t k = 0;
+    for (size_t s = 0; s < FRAME_BYTES / 4; s++) {
+        memmove(dec_hist, dec_hist + 1, 30 * sizeof dec_hist[0]);
+        dec_hist[30] = (int16_t)(frame[4 * s] | frame[4 * s + 1] << 8);
+        if ((dec_phase ^= 1)) continue;
+        int32_t acc = 0;
+        for (int j = 0; j < 31; j++) acc += (int32_t)DEC_FIR[j] * dec_hist[j];
+        out[k++] = mulaw(acc >> 15);
+    }
+    for (int i = 0; i < nlis; i++) {
+        if (!lis[i].streaming) continue;
+        if (send(lis[i].fd, out, k, MSG_NOSIGNAL | MSG_DONTWAIT) < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+            lis_close(i, strerror(errno)); i--;
+        }
+    }
+}
+
+/* A connection that sends no complete request within 5 s is dropped. */
+static void lis_tick(double t) {
+    for (int i = 0; i < nlis; i++) if (!lis[i].streaming && t - lis[i].t0 > 5) { lis_close(i, "no request"); i--; }
+}
+
 /* ---- status file and control FIFO (for the LuCI page) ---------------------- */
 static void json_str(FILE *f, const char *s) {
     fputc('"', f);
@@ -1578,7 +1792,12 @@ static void write_status(double t, double started) {
             "\"tx_audio\":%lu,\"tx_dropped\":%lu,\"blocked\":%lu,\"scope_out\":%lu,\"swr_trips\":%lu,\"stuck\":%lu}}\n",
             last_refusal_t > 0 ? t - last_refusal_t : -1, st.cat_in, st.cat_out, st.audio_out, st.tx_audio,
             st.tx_dropped, st.blocked, st.scope_out, st.swr_trips, st.stuck);
-    fseek(f, -2, SEEK_CUR);                          /* reopen the object for the beacon */
+    fseek(f, -2, SEEK_CUR);                          /* reopen the object */
+    fprintf(f, ",\"freq\":%ld,\"mode\":\"%c\",\"listen_port\":%d,\"listeners\":%d,\"idle_off_min\":%g,"
+            "\"switched_on_here\":%s,\"idle_off_s\":%.0f",
+            rs.fa, rs.md, lis_lfd >= 0 ? opt.listen_port : 0, nlisten, opt.idle_off,
+            remote_on ? "true" : "false",
+            opt.idle_off > 0 && remote_on ? fmax(0, opt.idle_off * 60 - (t - idle_since)) : -1);
     {
         double w = wall(), slot = (floor(w / 120) + 1) * 120;
         fprintf(f, ",\"wspr\":{\"enabled\":%s,\"state\":", wspr_enabled() ? "true" : "false");
@@ -1641,11 +1860,30 @@ static void on_ctl_readable(void) {
             LOG("control: radio power on (PS1;)");
             cat_write("PS1;");
             power_on_second_at = now() + 0.3;
+            note_power_on("the control page");
         } else if (!strcmp(line, "power off")) {
             if (keyed_at > 0) unkey("power off requested");
             power_on_second_at = 0;                     /* a pending second PS1; must not switch it back on */
             LOG("control: radio power off (PS0;)");
             cat_write("PS0;");
+        } else if (!strncmp(line, "tune ", 5) || !strncmp(line, "mode ", 5)) {
+            /* the Listen card: receive frequency (VFO A, Hz) and mode; never under a transmission */
+            static const struct { const char *name; char md; } MODES[] = {
+                { "LSB", '1' }, { "USB", '2' }, { "CW-U", '3' }, { "FM", '4' }, { "AM", '5' }, { "RTTY-L", '6' },
+                { "CW-L", '7' }, { "DATA-L", '8' }, { "RTTY-U", '9' }, { "DATA-U", 'C' },
+            };
+            char b[24] = "";
+            if (line[0] == 't') {
+                char *e; long hz = strtol(line + 5, &e, 10);
+                if (*e || hz < 30000 || hz > 75000000) LOG("control: tune HZ, 30000..75000000");
+                else { snprintf(b, sizeof b, "FA%09ld;", hz); rs.fa = hz; }
+            } else {
+                for (size_t k = 0; k < sizeof MODES / sizeof MODES[0]; k++)
+                    if (!strcmp(line + 5, MODES[k].name)) { snprintf(b, sizeof b, "MD0%c;", MODES[k].md); rs.md = MODES[k].md; }
+                if (!b[0]) LOG("control: mode LSB|USB|CW-U|CW-L|AM|FM|DATA-U|DATA-L|RTTY-L|RTTY-U");
+            }
+            if (b[0] && tx_busy()) note_refusal("control: %s refused while transmitting", line);
+            else if (b[0]) { LOG("control: %s (%s)", line, b); cat_write(b); idle_since = now(); }
         } else if (!strcmp(line, "unkey")) {
             LOG("control: unkey requested");
             if (keyed_at > 0 || now() < cw_watch_until) unkey("unkey requested"); else cat_write("TX0;");
@@ -1720,6 +1958,7 @@ static void sched_tick(void) {
             LOG("WSPR schedule %s: radio off, switching it on (PS1;)", hm);
             cat_write("PS1;");
             power_on_second_at = now() + 0.3;
+            note_power_on("the schedule");
             sched_powered = 1;
         }
         wspr_left = 1; wspr_every = 1; wspr_not_before = sched_T;
@@ -1790,6 +2029,7 @@ static void read_config_file(void) {
     cf.call[0] = cf.locator[0] = cf.freqs[0] = cf.schedule[0] = cf.sched_freqs[0] = 0;
     snprintf(cf.band_plan, sizeof cf.band_plan, "de-a");
     int allow = 0, sched_pw = 0, seen_names = 0;
+    double idle = 0;
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = 0;
         char *v = strchr(line, '='); if (!v) continue;
@@ -1797,6 +2037,7 @@ static void read_config_file(void) {
         if (!strcmp(line, "allow_tx")) allow = atoi(v) == 1;
         else if (!strcmp(line, "swr_max")) opt.swr_max = atof(v);
         else if (!strcmp(line, "max_tx")) opt.max_tx = atof(v);
+        else if (!strcmp(line, "idle_off")) idle = atof(v);
         else if (!strcmp(line, "band_plan") && plan_known(v)) snprintf(cf.band_plan, sizeof cf.band_plan, "%s", v);
         else if (!strcmp(line, "wspr_call")) snprintf(cf.call, sizeof cf.call, "%s", v);
         else if (!strcmp(line, "wspr_locator")) snprintf(cf.locator, sizeof cf.locator, "%s", v);
@@ -1815,6 +2056,7 @@ static void read_config_file(void) {
     opt.wspr_call = cf.call; opt.wspr_locator = cf.locator; opt.wspr_freqs = cf.freqs;
     opt.wspr_schedule = cf.schedule; opt.wspr_sched_freqs = cf.sched_freqs; sched_power = sched_pw;
     if (opt.max_tx < 10) opt.max_tx = 10;
+    opt.idle_off = idle >= 0 && idle <= 1440 ? idle : 0;
     if (!seen_names) client_names[0] = 0;
     if (client_on && client_mac[0]) client_identify();          /* a name given meanwhile shows at once */
 }
@@ -1831,8 +2073,8 @@ static void config_check(void) {
     apply_settings();
     if (!wspr_enabled() || !opt.allow_tx) wspr_left = 0;
     if (wspr_state != W_IDLE && !opt.allow_tx) wspr_end("transmitting no longer allowed", 0);
-    LOG("settings: %s, SWR limit %.1f, longest PTT %.0f s, band plan %s", opt.allow_tx ? "TX ALLOWED" : "receive only",
-        opt.swr_max, opt.max_tx, opt.band_plan);
+    LOG("settings: %s, SWR limit %.1f, longest PTT %.0f s, band plan %s, idle switch-off %s", opt.allow_tx ? "TX ALLOWED" : "receive only",
+        opt.swr_max, opt.max_tx, opt.band_plan, opt.idle_off > 0 ? "on" : "off");
 }
 
 /* ---- main ---------------------------------------------------------------- */
@@ -1846,7 +2088,9 @@ static void usage(void) {
         "               [--wspr-call CALL --wspr-locator LOC --wspr-freqs HZ[,HZ...] [--wspr-power W]\n"
         "                [--wspr-share PCT] [--wspr-level 0..1] [--wspr-time-file PATH|\"\"]\n"
         "                [--wspr-schedule HH:MM,... [--wspr-schedule-freqs HZ,...] [--wspr-schedule-power]]]\n"
-        "               [--config FILE (key=value: allow_tx swr_max max_tx band_plan wspr_*; re-read on change)]\n"
+        "               [--config FILE (key=value: allow_tx swr_max max_tx band_plan idle_off wspr_*; re-read on change)]\n"
+        "               [--listen-port N (receive audio for the page, 0 = off)]\n"
+        "               [--listen-auth CMD (%%s = session; \"\" = no check)]\n"
         "               [--no-scope] [-v]\n");
     exit(2);
 }
@@ -1892,6 +2136,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--wspr-schedule-power")) sched_power = 1;   /* radio on before, off after */
         else if (ARG("--wspr-schedule-freqs")) opt.wspr_sched_freqs = argv[++i]; /* the schedule's own bands */
         else if (ARG("--config")) opt.config_file = argv[++i];           /* key=value, re-read when it changes */
+        else if (ARG("--listen-port")) opt.listen_port = atoi(argv[++i]);
+        else if (ARG("--listen-auth")) opt.listen_auth = argv[++i];
         else if (!strcmp(a, "--allow-tx")) opt.allow_tx = 1;
         else if (!strcmp(a, "--no-scope")) opt.no_scope = 1;
         else if (!strcmp(a, "-v")) opt.verbose = 1;
@@ -1918,18 +2164,22 @@ int main(int argc, char **argv) {
     LOG("listening on %s:%d-%d, CAT %s @ %d, PTT cat, %s", opt.bind, opt.base_port, opt.base_port + 3,
         opt.cat, opt.baud, opt.allow_tx ? "TX ALLOWED" : "receive only");
     apply_settings();
+    lis_open_listener();
 
-    double last_serial_try = 0, last_stats = now(), started = now(), last_status = 0, last_ctl = 0;
+    double last_serial_try = 0, last_stats = now(), started = now(), last_status = 0, last_ctl = 0, bg_poll_t = 0;
     ctl_open();
     static uint8_t buf[17000];
     while (!g_stop) {
         double t = now();
         if (cat_fd < 0 && t - last_serial_try > 0.5) { last_serial_try = t; serial_ensure(); }
 
-        struct pollfd pf[NPORTS + 2]; int np = 0, cat_i = -1, rec_i = -1;
+        struct pollfd pf[NPORTS + 3 + LISTEN_MAX]; int np = 0, cat_i = -1, rec_i = -1, lisl_i = -1, lis_i0;
         for (int i = 0; i < NPORTS; i++) pf[np++] = (struct pollfd){ .fd = socks[i], .events = POLLIN };
         if (cat_fd >= 0) { cat_i = np; pf[np++] = (struct pollfd){ .fd = cat_fd, .events = POLLIN }; }
         if (rec_fd >= 0) { rec_i = np; pf[np++] = (struct pollfd){ .fd = rec_fd, .events = POLLIN }; }
+        if (lis_lfd >= 0) { lisl_i = np; pf[np++] = (struct pollfd){ .fd = lis_lfd, .events = POLLIN }; }
+        int nlis0 = nlis;
+        lis_i0 = np; for (int i = 0; i < nlis0; i++) pf[np++] = (struct pollfd){ .fd = lis[i].fd, .events = POLLIN };
         int r = poll(pf, (nfds_t)np, 100);
         if (r < 0 && errno != EINTR) { LOG("poll: %s", strerror(errno)); break; }
         if (r > 0) {
@@ -1940,6 +2190,9 @@ int main(int argc, char **argv) {
             }
             if (cat_i >= 0 && cat_fd >= 0 && (pf[cat_i].revents & (POLLIN | POLLERR | POLLHUP))) on_cat_readable();
             if (rec_i >= 0 && rec_fd >= 0 && (pf[rec_i].revents & (POLLIN | POLLHUP))) on_rec_readable();
+            /* from the last down: closing one moves the last entry into its place */
+            for (int i = nlis0 - 1; i >= 0; i--) if (i < nlis && pf[lis_i0 + i].fd == lis[i].fd && (pf[lis_i0 + i].revents & (POLLIN | POLLHUP | POLLERR))) lis_readable(i);
+            if (lisl_i >= 0 && (pf[lisl_i].revents & POLLIN)) lis_accept();
         }
 
         t = now();
@@ -1955,7 +2208,14 @@ int main(int argc, char **argv) {
             cat_write("BI1;");
             bi_forced_off = 0;
         }
-        if (t - last_status >= 1.0) { last_status = t; config_check(); write_status(t, started); }
+        if (t - last_status >= 1.0) { last_status = t; config_check(); idle_tick(t); lis_tick(t); write_status(t, started); }
+        /* without a client (it reads them itself): FA and MD0 every 10 s, every 2 s while
+         * someone listens, for the Listen card and so that front-panel tuning counts as
+         * use (idle switch-off) */
+        if (t - bg_poll_t >= (nlisten ? 2.0 : 10.0) && !client_on && cat_fd >= 0 && !tx_busy()) {
+            bg_poll_t = t;
+            if (radio_on(t)) { own_query("FA;"); own_query("MD0;"); }
+        }
         if (client_on && !client_mac[0] && t - client_mac_try >= 1.0 && t - session_start < 20) client_identify();
         if (!client_on && cat_fd >= 0 && keyed_at <= 0 && !pending_key[0] && wspr_state == W_IDLE &&
             !delayed_unkey[0] && t - ps_query_t >= 3.0) { ps_query_t = t; own_query("PS;"); }
@@ -1990,7 +2250,7 @@ int main(int argc, char **argv) {
         if (keyed_at > 0 && wspr_state >= W_TX && t - keyed_at > WSPR_SECONDS + 5) unkey("WSPR transmission longer than 116 s");
         if (play_pid && t - play_last > 1.0) stop_play();
         if (rec_pid == -1) rec_pid = 0;                  /* capture ended */
-        if (!rec_pid && rec_fd < 0 && client_on && peer_ok[P_AUDIO] && t - rec_started > 2.0) {
+        if (!rec_pid && rec_fd < 0 && ((client_on && peer_ok[P_AUDIO]) || nlisten) && t - rec_started > 2.0) {
             if (codec_present()) {
                 if (rec_started > 0) LOG("RX audio capture ended (USB reset?); restarting");
                 codec_missing_logged = 0;

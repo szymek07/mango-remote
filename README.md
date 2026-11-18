@@ -22,6 +22,9 @@ Because the router is an ordinary Linux machine, it can do more than the box it 
 - A WSPR beacon generated on the router, sent on request or on a daily schedule that switches the radio on
   before and off after, with a map of who heard it (from wspr.live).
 - Home Assistant over MQTT: power switch, transmit state, beacon controls.
+- Listening to the receiver in the browser on the phone page, with frequency and mode, with or without a
+  client.
+- Switching the radio off when nobody has used it for a set time, if it was switched on remotely.
 - Open source code that can be read, changed and extended.
 
 Why this project exists: the SCU-LAN10's protocol is not published, and its software and firmware are
@@ -54,7 +57,7 @@ last 24 hours:
 
 Parts:
 
-- `c/mango-remote.c` – the server (C, static, 230 KB). Safety rules and protocol notes in the file header.
+- `c/mango-remote.c` – the server (C, static, about 280 KB). Safety rules and protocol notes in the file header.
 - `c/wspr.c` – WSPR encoder and tone generator for the beacon (see below).
 - `c/mango-remote-mqtt.c` – Home Assistant bridge over MQTT (separate process, see below).
 - `openwrt/mango-remote.init` – procd service for the Mango; settings in `openwrt/mango-remote.config` (`/etc/config/mango-remote`).
@@ -65,7 +68,8 @@ Parts:
   on the right), the radio state in the header on every tab, one save bar that appears only with unsaved
   changes. Contents: status, radio on/off, unkey, a series of N beacon transmissions (one every 2/4/6/10 min)
   on the bands picked there, in turn from the first (`wspr send N K HZ,HZ`; no restart), "heard by" (receivers as list and
-  map, straight from wspr.live in the browser; Leaflet from cdnjs, OpenStreetMap tiles), beacon and
+  map, a table per band – transmissions heard, spots, spots per transmission, receivers, farthest, best
+  SNR – straight from wspr.live in the browser; Leaflet from cdnjs, OpenStreetMap tiles), beacon and
   station settings. Radio power shows as on/off: the CAT chip runs on USB power and stays when the
   radio is off, the audio codec goes; without a client the server also asks `PS;` every 3 s. It
   logs in to rpcd as root over `/ubus` (session kept 24 h in the browser) and uses the same status
@@ -88,7 +92,7 @@ On the Mango: `/usr/share/mango-remote/mango-remote`, service `/etc/init.d/mango
 `/etc/mango-remote/credentials` (line 1 user, line 2 password, mode 600), settings `/etc/config/mango-remote`
 (`allow_tx` off by default; saving in LuCI restarts the service). The server writes `/tmp/mango-remote.status`
 (JSON, every second) and reads `/tmp/mango-remote.ctl`, which accepts only `power on`, `power off`, `unkey`,
-`wspr next`, `wspr send N K [HZ,HZ...]` (N transmissions, one in every K-th slot, on these dial frequencies in turn from the first) and `wspr cancel` – the web page cannot send arbitrary CAT. Packages: `kmod-usb-audio kmod-usb-serial-cp210x alsa-utils`.
+`tune HZ`, `mode LSB|USB|CW-U|CW-L|AM|FM|DATA-U|DATA-L|RTTY-L|RTTY-U` (refused while transmitting), `wspr next`, `wspr send N K [HZ,HZ...]` (N transmissions, one in every K-th slot, on these dial frequencies in turn from the first) and `wspr cancel` – the web page cannot send arbitrary CAT. Packages: `kmod-usb-audio kmod-usb-serial-cp210x alsa-utils`.
 
 Checked against the simulated radio: `TX1;` and `KY` go out only after `AC001;` and are refused on
 `AC000;` or without an answer; `TX0;` after 2 s of client silence; commands queued behind a held-back
@@ -186,6 +190,32 @@ transmissions, WSPR last, WSPR next scheduled; buttons Unkey, WSPR send, WSPR st
   `online`.
 - The init script writes the connection settings to `/var/run/mango-remote-mqtt.conf` (mode 600); procd watches the
   file, so saving restarts only the bridge. The connection state goes to `/tmp/mango-remote-mqtt.status`.
+
+## Listening in the browser
+
+The Radio tab of the phone page has a Listen card: the receiver plays in the browser, with or without an
+SCU-LAN10 client, while the radio is on. The card shows the frequency and mode and sets them (band,
+frequency in kHz, steps of 1 and 5 kHz, mode) through the control file (`tune HZ`, `mode NAME`); both are
+refused while anything transmits. With the radio off it says so (the server answers 409).
+
+- The server streams the receive audio on `listen_port` (default 50080, `--listen-port`) as 8 kHz μ-law
+  (64 kbit/s): the left channel of the 16 kHz capture, low-passed at 3.5 kHz, every second sample. About
+  5 % CPU on the Mango while someone listens, plus `arecord`.
+- `GET /rx?sid=<session>`: the session is the phone page's login. The server asks rpcd whether it may read
+  the radio's status (`ubus call session access`, access group `luci-app-mango-remote`) and answers 403
+  otherwise. Up to three listeners.
+- The page plays 100 ms blocks through Web Audio with about 0.4 s of buffer. Plain `http://` only: the port
+  has no TLS, and a page loaded over `https://` may not fetch from it.
+- The receiver is muted while transmitting, so the stream is quiet then.
+
+## Switching off when unused
+
+`idle_off` (minutes, default 30, 0 = never; the phone page's Settings tab, LuCI) switches the radio off (`PS0;`) when
+nobody has used it for that long, but only if it was switched on from here: the phone page or LuCI, Home
+Assistant, the schedule or a client's `PS1;`. A radio switched on at its front panel stays on.
+Use means a connected client, someone listening, a transmission, a beacon series or scheduled slot, or a
+frequency change (also at the front panel: without a client the server reads `FA;` every 10 s). The phone page shows the
+time left. The setting takes effect without a restart.
 
 ## Notes on the hardware
 

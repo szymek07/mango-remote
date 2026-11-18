@@ -74,6 +74,8 @@ while True:
             raw = int(val('swr.txt', '10'))
             r = f'RM6{raw if tx_now() != "0" else 0:03d}000;'
         elif c.startswith('FA') and len(c) == 12: open(os.path.join(here, 'fa.txt'), 'w').write(str(int(c[2:-1])))
+        elif c.startswith('FB') and len(c) == 12: open(os.path.join(here, 'fb.txt'), 'w').write(str(int(c[2:-1])))
+        elif c in ('ST0;', 'ST1;'): open(os.path.join(here, 'st.txt'), 'w').write(c[2])
         elif c.startswith('MD0') and len(c) == 5: open(os.path.join(here, 'md.txt'), 'w').write(c[3])
         elif c.startswith('PC') and len(c) == 6: open(os.path.join(here, 'pc.txt'), 'w').write(str(int(c[2:-1])))
         elif c.startswith('KM') and len(c) > 4: km[c[2]] = c[3:-1]
