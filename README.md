@@ -105,13 +105,15 @@ setting is within the limit there (`band_plan`, LuCI "Band plan"):
 | `band_plan` | Rules |
 |---|---|
 | `de-a` (default) | Germany, class A (AFuV Anlage 1): bands and power limits, no mode subbands |
-| `us-e`, `us-a`, `us-g`, `us-t` | USA, FCC Part 97: Amateur Extra, Advanced, General, Technician – bands, mode subbands (CW, data, phone) and power limits; 60 m as the five channels |
+| `us-e`, `us-a`, `us-g`, `us-t` | USA, FCC Part 97: Amateur Extra, Advanced, General, Technician – bands, mode subbands (CW, data, phone) and power limits; 60 m as in force from 13 February 2026: 5351.5–5366.5 kHz at 9.15 W ERP and the four channels 5332, 5348, 5373 and 5405 kHz at 100 W ERP (phone and data with the carrier 1.5 kHz below the centre, CW on the centre) |
 | `none` | no check |
 
 The occupied bandwidth is estimated from the mode (SSB 3 kHz, CW 1 kHz, AM 10 kHz, FM 16 kHz), ERP limits are
 applied to the transmitter power (the antenna gain is unknown), and 2200 m and 630 m are not in the US plans.
 The plans are tables in `c/mango-remote.c` (`PLAN_*`); others are welcome. Check them against the rules
-that apply to you: the check is a safety net, not a substitute for knowing your privileges.
+that apply to you: the check is a safety net, not a substitute for knowing your privileges. The US tables
+were last compared with 47 CFR 97.301, 97.303(h), 97.305 and 97.313 as amended by 91 FR 1430 (January 2026);
+`c/test/plan_test.c` checks cases from both rule sets.
 
 ## WSPR beacon
 

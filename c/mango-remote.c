@@ -545,15 +545,20 @@ static const struct seg PLAN_DE_A[] = {
     { 50400000, 52000000,  25   , 0 },
 };
 
-/* USA, FCC Part 97 (97.301, 97.305, 97.313), by licence class, 160-6 m. CW is
- * allowed wherever the class has privileges; "data" means RTTY and data. Watts
- * PEP; 60 m: the five channels, 100 W ERP, each taken as centre +-1.5 kHz so a
- * USB dial 1.5 kHz below the centre fits the 3 kHz the check assumes for SSB.
+/* USA, FCC Part 97 (97.301, 97.305, 97.313, checked against the text as amended
+ * by 91 FR 1430, Jan. 2026), by licence class, 160-6 m. CW is allowed wherever
+ * the class has privileges; "data" means RTTY and data. Watts PEP.
+ * 60 m (97.303(h), 97.313(i), from 13 Feb. 2026): 5351.5-5366.5 kHz at 9.15 W ERP,
+ * and four channels at 100 W ERP. On a channel, phone and data have the carrier
+ * 1.5 kHz below the centre (centre +-1.5 kHz, the 3 kHz the check assumes for
+ * SSB), CW is on the centre itself (centre +-500 Hz, the CW width the check
+ * assumes, so only a dial on the centre passes). The old 5358.5 kHz channel lies
+ * inside the new segment.
  * 2200 m and 630 m are left out (they need a UTC registration first). */
+#define US_60M_CH(c) { (c) - 1500, (c) + 1500, 100, E_PHONE | E_DATA }, { (c) - 500, (c) + 500, 100, E_CW }
 #define US_60M \
-    {  5330500,  5333500, 100, E_ALL }, {  5346500,  5349500, 100, E_ALL }, \
-    {  5357000,  5360000, 100, E_ALL }, {  5371500,  5374500, 100, E_ALL }, \
-    {  5403500,  5406500, 100, E_ALL }
+    US_60M_CH(5332000), US_60M_CH(5348000), { 5351500, 5366500, 9.15, E_ALL }, \
+    US_60M_CH(5373000), US_60M_CH(5405000)
 static const struct seg PLAN_US_E[] = {
     {  1800000,  2000000, 1500, E_ALL },
     {  3500000,  3600000, 1500, E_CW | E_DATA }, {  3600000,  4000000, 1500, E_CW | E_PHONE },
