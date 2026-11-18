@@ -1442,6 +1442,66 @@ static int consttime_eq(const char *a, const char *b) {
     return d == 0;
 }
 
+/* Unit data (msg 07 on the ctrl port), the same layout in both directions:
+ *   u32 session | u16 kind (0 text command, 1 page) | u16 option | then
+ *   text: 255 bytes, NUL-padded, and one terminating byte (256 in all);
+ *   page: u16 index | u16 length | u8 type (0 last, 1 more follow, 2 ack, 3 nack)
+ *         | u8 ack wanted | u16 option | length bytes of content.
+ * Yaesu's SCU-LAN10 Remote sends the text "putfile catcmd_table" after login
+ * and waits 3 s for the text "Ready"; then it sends the table as one page
+ * (type last, ack wanted) and waits 3 s for the text "Receive". Without these
+ * answers it logs out. The table lists the CAT replies that are binary rather
+ * than ';'-terminated, one "total length,prefix length,prefix" line each; it is
+ * logged here, not used. */
+enum { UNIT_TEXT = 0, UNIT_PAGE = 1 };
+enum { PAGE_LAST = 0, PAGE_MORE = 1, PAGE_ACK = 2 };
+static int unit_putfile;                /* "putfile" answered with "Ready": pages expected */
+
+static void unit_send_text(const char *text) {
+    uint8_t b[8 + 256] = { sid };
+    b[4] = UNIT_TEXT;
+    memcpy(b + 8, text, strnlen(text, 255));
+    send_to(P_CTRL, M_DATA | M_ACK, b, sizeof b, -1, 0);
+}
+
+static void unit_send_page_ack(unsigned index) {
+    uint8_t b[8 + 8] = { sid };
+    b[4] = UNIT_PAGE;
+    b[8] = (uint8_t)(index & 0xFF); b[9] = (uint8_t)(index >> 8);
+    b[12] = PAGE_ACK;
+    send_to(P_CTRL, M_DATA | M_ACK, b, sizeof b, -1, 0);
+}
+
+static void printable(char *dst, size_t dn, const uint8_t *src, size_t n) {
+    size_t o = 0;
+    for (size_t i = 0; i < n && src[i] && o + 1 < dn; i++)
+        if (src[i] != '\r') dst[o++] = src[i] == '\n' ? '|' : (src[i] < 0x20 || src[i] > 0x7E) ? '.' : (char)src[i];
+    dst[o] = 0;
+}
+
+static void on_unit_data(const struct pkt *p) {
+    if (p->n < 8) return;
+    unsigned kind = (unsigned)(p->body[4] | p->body[5] << 8);
+    if (kind == UNIT_TEXT) {
+        char cmd[256];
+        printable(cmd, sizeof cmd, p->body + 8, p->n - 8 < 255 ? p->n - 8 : 255);
+        if (!strncmp(cmd, "putfile ", 8)) {
+            LOG("ctrl: \"%s\": answering Ready", cmd);
+            unit_putfile = 1;
+            unit_send_text("Ready");
+        } else LOG("ctrl: unit command \"%s\" not known, no answer", cmd);
+    } else if (kind == UNIT_PAGE && p->n >= 16) {
+        unsigned index = (unsigned)(p->body[8] | p->body[9] << 8), len = (unsigned)(p->body[10] | p->body[11] << 8);
+        uint8_t type = p->body[12], want_ack = p->body[13];
+        if (len > p->n - 16) len = (unsigned)(p->n - 16);
+        char text[512];
+        printable(text, sizeof text, p->body + 16, len);
+        LOG("ctrl: page %u (%u bytes, %s): %s", index, len, type == PAGE_LAST ? "last" : type == PAGE_MORE ? "more follow" : "other", text);
+        if (want_ack) unit_send_page_ack(index);
+        if (type == PAGE_LAST && unit_putfile) { unit_putfile = 0; unit_send_text("Receive"); }
+    } else LOG("ctrl: unit data of kind %u (%zu bytes) ignored", kind, p->n);
+}
+
 static void end_session(const char *why) {
     if (!client_on) return;
     LOG("session ended: %s", why);
@@ -1469,7 +1529,7 @@ static void new_session(const struct sockaddr_in *from, const char *user) {
     pthread_mutex_unlock(&net_lock);
     sid = (uint8_t)(1 + rand() % 255);
     client_on = 1; last_rx = now(); session_start = last_rx; last_tx_seq = -1;
-    client_mac[0] = client_name[0] = 0; client_mac_try = 0; fp_left = 30;
+    client_mac[0] = client_name[0] = 0; client_mac_try = 0; fp_left = 30; unit_putfile = 0;
     client_prog[0] = client_first[0] = 0;
     LOG("login from %s as \"%s\": session 0x%02x", inet_ntoa(from->sin_addr), user, sid);
     uint8_t b[14] = { sid, 0, 0, 0, 0, 0, 0, 0 };
@@ -1543,6 +1603,8 @@ static void on_packet(int port, const uint8_t *buf, size_t len, const struct soc
             on_cat_text(p.body + 8, p.n - 8);
         } else if (port == P_AUDIO) {
             on_tx_audio(p.body, p.n);
+        } else if (port == P_CTRL) {
+            on_unit_data(&p);
         }
         break;
     }
