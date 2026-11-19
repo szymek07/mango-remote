@@ -6,7 +6,7 @@ commands write them. The CW keyer behaves
 like the FT-710's: KY plays the text from KM (or inline) for its Morse length
 and TX0; does NOT stop it. stuck.txt simulates a key held down by RF on the
 rear KEY jack: "key" = keeps transmitting until PS0;, "bi" = BI0; ends it,
-"nopo" = stays in TX state without output power.
+"nopo" = stays in TX state without output power. radio.raw gets every byte received.
 """
 import os, sys, time, tty
 fd = os.open(sys.argv[1], os.O_RDWR | os.O_NOCTTY)
@@ -16,6 +16,7 @@ state = {'TX': '0', 'ky_end': 0.0, 'bi': '1', 'power': '1'}
 km = {}
 log = open(sys.argv[3] if len(sys.argv) > 3 else 'radio.log', 'a', buffering=1)
 here = os.path.dirname(os.path.abspath(log.name))
+rawlog = open(os.path.join(here, "radio.raw"), "ab", buffering=0)
 buf = b''
 t0 = time.time()
 
@@ -45,7 +46,9 @@ def tx_now():
 
 while True:
     try:
-        buf += os.read(fd, 256)
+        got = os.read(fd, 256)
+        rawlog.write(got)              # every byte as received, for binary commands
+        buf += got
     except OSError:                  # the pty went away: the test is over
         break
     while b';' in buf:

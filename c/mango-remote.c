@@ -340,12 +340,12 @@ static void serial_lost(const char *why) {
     LOG("radio serial ports lost (%s); reopening", why);
 }
 
-static int cat_write(const char *cmd) {
-    if (cat_fd < 0) { LOG("CAT %s not sent: radio serial port not open", cmd); return -1; }
-    size_t n = strlen(cmd);
+static int cat_write_n(const char *cmd, size_t n) {
+    if (cat_fd < 0) { LOG("CAT %.*s not sent: radio serial port not open", (int)strnlen(cmd, n), cmd); return -1; }
     if (write(cat_fd, cmd, n) != (ssize_t)n) { serial_lost(strerror(errno)); return -1; }
     return 0;
 }
+static int cat_write(const char *cmd) { return cat_write_n(cmd, strlen(cmd)); }
 
 /* The server's own queries (pre-key reads, watchdogs, trace): their replies are
  * consumed here and not forwarded, so the client sees only replies to what it
@@ -850,10 +850,42 @@ static void flush_delayed_unkey(void) {
     nheld = 0;
 }
 
+/* A command with a binary parameter (it starts with a prefix from the client's
+ * catcmd_table: scope and menu reads, never keying): to the radio as it is, with
+ * its length, past on_cat_cmd's checks, which work on strings. */
+static void on_cat_bin(const char *cmd, size_t n) {
+    st.cat_in++;
+    if (opt.verbose) {
+        char s[64]; size_t o = 0;
+        for (size_t i = 0; i < n && o + 5 < sizeof s; i++)
+            o += (size_t)(cmd[i] >= 0x20 && cmd[i] < 0x7F ? snprintf(s + o, sizeof s - o, "%c", cmd[i])
+                                                          : snprintf(s + o, sizeof s - o, "\\x%02x", (uint8_t)cmd[i]));
+        LOG("CAT > %s (binary, %zu bytes)", s, n);
+    }
+    cat_write_n(cmd, n);
+}
+
+static int bin_prefix(const char *c, size_t k) {
+    for (int e = 0; e < nbin; e++)
+        if (bin_tab[e].plen == k && !memcmp(c, bin_tab[e].pfx, k)) return 1;
+    return 0;
+}
+
 static void on_cat_text(const uint8_t *t, size_t n) {
     char cmd[256]; size_t k = 0;
+    int bin = 0;                         /* this command has a binary parameter */
     for (size_t i = 0; i < n; i++) {
         if (k < sizeof cmd - 2) cmd[k++] = (char)t[i];
+        if (!bin && nbin && t[i] != ';') { size_t s = 0; while (s < k && cmd[s] == ' ') s++; bin = bin_prefix(cmd + s, k - s); }
+        if (bin && t[i] == ';') {
+            /* a ';' in the parameter is data: the command ends at the end of the
+             * packet or where the next one starts (two upper-case letters) */
+            if (i + 1 < n && !(i + 2 < n && isupper(t[i + 1]) && isupper(t[i + 2]))) continue;
+            size_t s = 0; while (s < k && cmd[s] == ' ') s++;
+            on_cat_bin(cmd + s, k - s);
+            k = 0; bin = 0;
+            continue;
+        }
         if (t[i] == ';') {
             cmd[k] = 0;
             char *c = cmd; while (*c == ' ') c++;
