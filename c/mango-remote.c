@@ -103,7 +103,7 @@
 enum { P_CTRL, P_CAT, P_AUDIO, P_SCOPE, NPORTS };
 static const char *PORT_NAME[NPORTS] = { "ctrl", "cat", "audio", "scope" };
 static const uint8_t CHANNEL_OF[NPORTS] = { 0xFC, 0xFD, 0xFE, 0xFA };
-enum { M_SETUP = 0x01, M_AUTH = 0x03, M_KEEPALIVE = 0x05, M_PORT_INIT = 0x06, M_DATA = 0x07, M_ACK = 0x80 };
+enum { M_LOGOUT = 0x00, M_SETUP = 0x01, M_AUTH = 0x03, M_KEEPALIVE = 0x05, M_PORT_INIT = 0x06, M_DATA = 0x07, M_ACK = 0x80 };
 #define RATE 16000
 #define CHANNELS 2
 #define FRAME_BYTES 640            /* 10 ms of 16 kHz stereo S16LE */
@@ -1687,6 +1687,14 @@ static void on_packet(int port, const uint8_t *buf, size_t len, const struct soc
         }
     }
     switch (p.msg) {
+    case M_LOGOUT:
+        /* 01 | u32 session | u32 0 (SCU-LAN10 Remote on exit; POTACAT sends none).
+         * Only for the current session: a late packet must not end a newer one. */
+        if (port == P_CTRL && p.n >= 5 && p.body[1] == sid && !p.body[2] && !p.body[3] && !p.body[4]) {
+            send_to(P_CTRL, M_LOGOUT | M_ACK, zero8, 4, p.channel, 0);
+            end_session("logout");
+        } else LOG("%s: logout for another session ignored", PORT_NAME[port]);
+        break;
     case M_KEEPALIVE:
         send_to(port, M_KEEPALIVE | M_ACK, zero8, 4, p.channel, 0);
         break;
@@ -1730,6 +1738,15 @@ static void on_packet(int port, const uint8_t *buf, size_t len, const struct soc
             on_unit_data(&p);
         }
         break;
+    default: {                                          /* not known: logged, a few per session */
+        static int nlogged; static double since;
+        if (session_start != since) { since = session_start; nlogged = 0; }
+        if (nlogged++ < 20) {
+            char hx[3 * 16 + 1] = ""; size_t o = 0;
+            for (size_t i = 0; i < p.n && i < 16; i++) o += (size_t)snprintf(hx + o, sizeof hx - o, "%02x ", p.body[i]);
+            LOG("%s: msg %02x channel %02x (%zu bytes) not handled: %s", PORT_NAME[port], p.msg, p.channel, p.n, hx);
+        }
+    }
     }
 }
 
