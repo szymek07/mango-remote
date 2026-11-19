@@ -32,7 +32,7 @@ Use at your own risk: the software keys a transmitter and comes without warranty
    opkg update && opkg install kmod-usb-audio kmod-usb-serial-cp210x alsa-utils luci rpcd-mod-file
    ```
 
-   `luci` and `rpcd-mod-file` serve the settings page and the phone page. The server itself needs only
+   `luci` and `rpcd-mod-file` serve the radio page (with every setting) and its login. The server itself needs only
    the first three packages.
 4. Make sure the clock is right: System → System → Time synchronization (NTP client on, your time zone).
    The WSPR beacon skips its slots without a recent NTP sync.
@@ -101,7 +101,7 @@ ssh root@ROUTER 'logread -e mango-remote | tail'
 
 ## 6. First start
 
-1. Open **LuCI → Services → Radio remote** or the phone page at `http://ROUTER/mango-remote/` and log in
+1. Open the radio page at `http://ROUTER/mango-remote/` (LuCI → Services → Radio remote links to it) and log in
    with the router's root password. The page should show "Radio link: CAT and audio ok" (or "Radio off").
 2. Connect a client: in POTACAT, choose the Yaesu SCU-LAN10 connection with the router's address, port
    50000, and the credentials from step 4. Only one client at a time, as on the real unit.

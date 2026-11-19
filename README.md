@@ -61,8 +61,8 @@ Parts:
 - `c/wspr.c` – WSPR encoder and tone generator for the beacon (see below).
 - `c/mango-remote-mqtt.c` – Home Assistant bridge over MQTT (separate process, see below).
 - `openwrt/mango-remote.init` – procd service for the Mango; settings in `openwrt/mango-remote.config` (`/etc/config/mango-remote`).
-- `openwrt/luci/` – LuCI page (Services → Radio remote): live status, radio on/off, emergency unkey,
-  settings, log. `openwrt/deploy.sh <router>` installs server, service, config and pages.
+- `openwrt/luci/` – a LuCI entry (Services → Radio remote) that links to the phone page, where everything
+  is. `openwrt/deploy.sh <router>` installs server, service, config and pages.
 - `openwrt/www/mango-remote/` – a phone page at `http://<router>/mango-remote/` (icon, web app manifest for the
   home screen). Tabs Radio / Spots / Schedule / Settings (bottom bar on a phone; on a desktop the spots stay
   on the right), the radio state in the header on every tab, one save bar that appears only with unsaved
@@ -73,7 +73,7 @@ Parts:
   station settings. Radio power shows as on/off: the CAT chip runs on USB power and stays when the
   radio is off, the audio codec goes; without a client the server also asks `PS;` every 3 s. It
   logs in to rpcd as root over `/ubus` (session kept 24 h in the browser) and uses the same status
-  and control files as LuCI.
+  and control files as LuCI. Every setting is there (Settings tab), and the last log lines.
 - `c/test/` – a simulated radio on a pseudo terminal, to test the keying logic without RF.
 - `testclient.py` – test client for the SCU-LAN10 protocol (login, CAT, RX and TX audio), see below.
 - `netcheck.py` – before/after measurement of the network path (ping, CAT round trip, RX audio gaps).
@@ -90,7 +90,7 @@ c/test/stop.sh
 
 On the Mango: `/usr/share/mango-remote/mango-remote`, service `/etc/init.d/mango-remote` (starts at boot), credentials
 `/etc/mango-remote/credentials` (line 1 user, line 2 password, mode 600), settings `/etc/config/mango-remote`
-(`allow_tx` off by default; saving in LuCI restarts the service). The server writes `/tmp/mango-remote.status`
+(`allow_tx` off by default). The server writes `/tmp/mango-remote.status`
 (JSON, every second) and reads `/tmp/mango-remote.ctl`, which accepts only `power on`, `power off`, `unkey`,
 `tune HZ`, `mode LSB|USB|CW-U|CW-L|AM|FM|DATA-U|DATA-L|RTTY-L|RTTY-U` (refused while transmitting), `wspr next`, `wspr send N K [HZ,HZ...]` (N transmissions, one in every K-th slot, on these dial frequencies in turn from the first) and `wspr cancel` – the web page cannot send arbitrary CAT. Packages: `kmod-usb-audio kmod-usb-serial-cp210x alsa-utils`.
 
@@ -104,7 +104,7 @@ over. Close POTACAT before measuring with the test client.
 ## Band plans
 
 Before every key-down the server checks that the whole signal lies inside the band plan and that the power
-setting is within the limit there (`band_plan`, LuCI "Band plan"):
+setting is within the limit there (`band_plan`, Settings tab "Band plan"):
 
 | `band_plan` | Rules |
 |---|---|
@@ -122,7 +122,7 @@ were last compared with 47 CFR 97.301, 97.303(h), 97.305 and 97.313 as amended b
 ## WSPR beacon
 
 While no client is connected, mango-remote can send WSPR (type 1: plain callsign, 4-character locator, power in
-dBm) in a share of the even-minute slots (LuCI section "WSPR beacon", UCI `wspr_*`, off by default):
+dBm) in a share of the even-minute slots (Settings tab "WSPR beacon", UCI `wspr_*`, off by default):
 
 - 6 s before the slot it saves the radio's VFO A frequency, mode and power, then sets the beacon dial
   frequency (the list is used in turn), DATA-U and the beacon power. At +0.6 s the same pre-key checks as
@@ -146,9 +146,10 @@ dBm) in a share of the even-minute slots (LuCI section "WSPR beacon", UCI `wspr_
   has its own bands (`wspr_sched_freq`, `--wspr-schedule-freqs`); without them it uses `wspr_freq`.
 - Station, beacon and schedule settings reach the running server through `/var/run/mango-remote.conf`
   (`--config`, key=value), which the init script writes from UCI; the server re-reads it within a second
-  when it changes. Saving them on the phone page or in LuCI therefore keeps a connected client, a running
-  series and the schedule's state; only scope, audio and buffer options change the command line and
-  restart the service.
+  when it changes. Saving them on the phone page therefore keeps a connected client, a running series and
+  the schedule's state; only the "Radio and audio" options (transceiver, baud rate, scope clock, audio
+  levels, jitter buffer, listen port, audio twice) change the command line and restart the service. The page
+  says so before it saves them and does not save them while the radio is transmitting.
 - It stops at once (`TX0;`, settings back) when a client logs in, on `unkey` or `wspr cancel`, when the
   SWR guard trips or the radio returns to receive by itself (TX TIME OUT TIMER).
 - Timing comes from the router clock. busybox ntpd never marks the kernel clock synced, so
@@ -166,8 +167,8 @@ dBm) in a share of the even-minute slots (LuCI section "WSPR beacon", UCI `wspr_
 ## Which client is connected
 
 The server looks the client's IP up in `/proc/net/arp` and reports its MAC; names are set per MAC (UCI list
-`client_name 'MAC=name'`, "Name"/"Rename" next to the client on the phone page) and shown on the page, in
-LuCI and in Home Assistant (sensor "Client"). Without a name, or for clients that are not on the same link
+`client_name 'MAC=name'`, "Name"/"Rename" next to the client on the phone page) and shown on the page
+and in Home Assistant (sensor "Client"). Without a name, or for clients that are not on the same link
 (VPN, routed networks – they are not in the ARP table), the IP is shown. At every login the server logs the
 login packet without user and password plus the first packets and CAT commands ("client fingerprint"), to
 learn how client programs differ.
@@ -210,8 +211,8 @@ refused while anything transmits. With the radio off it says so (the server answ
 
 ## Switching off when unused
 
-`idle_off` (minutes, default 30, 0 = never; the phone page's Settings tab, LuCI) switches the radio off (`PS0;`) when
-nobody has used it for that long, but only if it was switched on from here: the phone page or LuCI, Home
+`idle_off` (minutes, default 30, 0 = never; the phone page's Settings tab) switches the radio off (`PS0;`) when
+nobody has used it for that long, but only if it was switched on from here: the phone page, Home
 Assistant, the schedule or a client's `PS1;`. A radio switched on at its front panel stays on.
 Use means a connected client, someone listening, a transmission, a beacon series or scheduled slot, or a
 frequency change (also at the front panel: without a client the server reads `FA;` every 10 s). The phone page shows the

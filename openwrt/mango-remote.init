@@ -1,7 +1,7 @@
 #!/bin/sh /etc/rc.common
 # Open SCU-LAN10 stand-in (mango-remote) on OpenWrt: the radio hangs on the USB port.
 # Serial ports are found by USB interface (CP2105 0 = CAT, 1 = RTS held low).
-# Settings: /etc/config/mango-remote (LuCI: Services > Radio remote). Station,
+# Settings: /etc/config/mango-remote (the radio page, /mango-remote/, Settings tab). Station,
 # beacon and schedule settings reach the running server through
 # /var/run/mango-remote.conf (no restart); scope, audio and buffer settings restart it.
 # Status: /tmp/mango-remote.status, control file /tmp/mango-remote.ctl, NTP sync marker

@@ -124,11 +124,11 @@ body.app { padding-bottom: 96px; }
 #saveBar {
   position: fixed; left: 12px; right: 12px; bottom: calc(68px + env(safe-area-inset-bottom)); z-index: 21; max-width: 536px; margin: 0 auto;
   display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 14px; border-radius: 14px;
-  background: var(--text); color: var(--bg); box-shadow: 0 4px 18px rgba(0,0,0,.25);
+  background: var(--card); color: var(--text); border: 1px solid var(--line); box-shadow: 0 6px 24px rgba(0,0,0,.28);
 }
 #saveBar[hidden] { display: none; }
 #saveText { flex: 1; font-size: 15px; }
-#saveBar #discard { background: transparent; color: var(--bg); border-color: color-mix(in srgb, var(--bg) 40%, transparent); }
+#saveBar #discard { background: transparent; color: var(--text); border-color: var(--line); }
 #toast { bottom: calc(132px + env(safe-area-inset-bottom)); }
 @media (min-width: 900px) {
   body { padding: 20px 24px 32px; }
@@ -177,6 +177,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); min-height: 36px; 
 .spots tr.run.open td::before { content: "▾ "; }
 .spots tr.hid { display: none; }
 .spots.filtered tr.hid.sel { display: table-row; }
+.log { margin: 0; white-space: pre-wrap; word-break: break-word; font-size: 12px; max-height: 22em; overflow: auto; color: var(--muted); }
 .leaflet-container { background: var(--field); font: inherit; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
@@ -348,6 +349,14 @@ input[type=range] { width: 100%; accent-color: var(--accent); min-height: 36px; 
         </div>
         <div><label for="c_idle_off">Switch the radio off after (min) unused, 0 = never</label><input id="c_idle_off" type="number" inputmode="numeric" min="0" max="1440" step="1"></div>
         <p class="note" style="margin:0">Only a radio switched on from here (this page, Home Assistant, the schedule or a client); one switched on at the radio stays on. Unused: no client, nobody listening, no transmission, no frequency change.</p>
+        <div><label for="c_band_plan">Band plan – checked before every key-down</label><select id="c_band_plan">
+          <option value="de-a">Germany, class A (AFuV Anlage 1)</option>
+          <option value="us-e">USA, Amateur Extra (FCC Part 97)</option>
+          <option value="us-a">USA, Advanced (FCC Part 97)</option>
+          <option value="us-g">USA, General (FCC Part 97)</option>
+          <option value="us-t">USA, Technician (FCC Part 97)</option>
+          <option value="none">No check</option>
+        </select></div>
       </section>
 
       <section class="card stack">
@@ -369,6 +378,34 @@ input[type=range] { width: 100%; accent-color: var(--accent); min-height: 36px; 
       </section>
 
       <section class="card stack">
+        <h2>Radio and audio</h2>
+        <div class="grid2">
+          <div><label for="c_radio">Transceiver</label><select id="c_radio">
+            <option value="ft710">FT-710</option><option value="ftdx10">FTDX10</option><option value="ftdx101">FTDX101D / MP</option>
+          </select></div>
+          <div><label for="c_baud">CAT baud rate</label><select id="c_baud">
+            <option value="">By transceiver</option><option>4800</option><option>9600</option><option>19200</option><option>38400</option><option>115200</option>
+          </select></div>
+        </div>
+        <p class="note" style="margin:0">The same as the radio's CAT-1 RATE (OPERATION SETTING, GENERAL). By transceiver: FT-710 115200, FTDX10/FTDX101 38400, as in Yaesu's SCU-LAN10 setup. A radio that answers at another rate is found and named in the log.</p>
+        <div class="grid2">
+          <div><label for="c_capture_gain">RX audio gain (0–35)</label><input id="c_capture_gain" type="number" inputmode="numeric" min="0" max="35" step="1"></div>
+          <div><label for="c_playback_gain">TX audio level (0–37)</label><input id="c_playback_gain" type="number" inputmode="numeric" min="0" max="37" step="1"></div>
+        </div>
+        <div class="grid2">
+          <div><label for="c_tx_prebuffer_ms">TX jitter buffer (ms)</label><input id="c_tx_prebuffer_ms" type="number" inputmode="numeric" min="50" max="1000" step="10"></div>
+          <div><label for="c_scope_div">Band scope clock</label><select id="c_scope_div">
+            <option value="6">375 kHz · 8/s</option><option value="5">750 kHz · 15/s</option><option value="4">1.5 MHz · 15/s</option>
+          </select></div>
+        </div>
+        <div class="grid2">
+          <div><label for="c_listen_port">Listen port, 0 = off</label><input id="c_listen_port" type="number" inputmode="numeric" min="0" max="65535" step="1"></div>
+          <div class="switch"><span>Receive audio twice</span><input id="c_audio_twice" type="checkbox"></div>
+        </div>
+        <p class="note" style="margin:0">Scope clock: frames per second the scope reaches; 1.5 MHz loses a frame now and then. RX gain 35 = +23 dB, TX level 37 = 0 dB. The jitter buffer covers WiFi gaps in the transmit audio (TX0; waits as long). Audio twice: as the SCU-LAN10 does, twice the bandwidth, a lost packet costs nothing. <strong>Saving a change here restarts the service</strong>: a connected client is disconnected.</p>
+      </section>
+
+      <section class="card stack">
         <h2>Home Assistant (MQTT)</h2>
         <div id="mqttInfo" class="note" style="margin:0"></div>
         <div class="switch"><span>Connect to the broker</span><input id="m_enabled" type="checkbox"></div>
@@ -383,7 +420,12 @@ input[type=range] { width: 100%; accent-color: var(--accent); min-height: 36px; 
         <div><label for="m_topic">Topic / device id</label><input id="m_topic" type="text" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="ft710"></div>
         <p class="note" style="margin:0">Home Assistant finds the radio by MQTT discovery (power, on air, SWR, beacon, unkey and WSPR buttons) – it can do what this page can, nothing more.</p>
       </section>
-      <p class="note">Settings take effect without a restart; a connected client stays connected and a running series goes on. Switching transmitting off ends any transmission.</p>
+      <p class="note">Station, beacon, schedule and MQTT settings take effect without a restart; a connected client stays connected and a running series goes on. Switching transmitting off ends any transmission.</p>
+
+      <section class="card stack">
+        <h2>Log</h2>
+        <pre id="logText" class="log">…</pre>
+      </section>
       <button id="logout" style="width:100%" hidden>Log out of this page</button>
     </div>
   </div>
@@ -787,6 +829,15 @@ async function loadConfig() {
   $('c_swr_max').value = cfg.swr_max || '3.0';
   $('c_max_tx').value = cfg.max_tx || '90';
   $('c_idle_off').value = cfg.idle_off != null ? cfg.idle_off : '30';
+  $('c_band_plan').value = cfg.band_plan || 'de-a';
+  $('c_radio').value = cfg.radio || 'ft710';
+  $('c_baud').value = cfg.baud || '';
+  $('c_capture_gain').value = cfg.capture_gain || '35';
+  $('c_playback_gain').value = cfg.playback_gain || '37';
+  $('c_tx_prebuffer_ms').value = cfg.tx_prebuffer_ms || '250';
+  $('c_scope_div').value = cfg.scope_div || '5';
+  $('c_listen_port').value = cfg.listen_port != null ? cfg.listen_port : '50080';
+  $('c_audio_twice').checked = cfg.audio_twice === '1';
   $('c_wspr_sched_enabled').checked = cfg.wspr_sched_enabled === '1';
   $('c_wspr_sched_power').checked = cfg.wspr_sched_power === '1';
   schedTimes = [].concat(cfg.wspr_sched_time || []).map(String);
@@ -810,7 +861,7 @@ let snapshot = '', defExtra = [];
 function defaultFreqs() { return [...$('defBands').querySelectorAll('input:checked')].map(i => i.value).concat(defExtra); }
 function settingsState() {
   const v = [];
-  document.querySelectorAll('[data-panel="sched"] input, [data-panel="sched"] select, [data-panel="settings"] input')
+  document.querySelectorAll('[data-panel="sched"] input, [data-panel="sched"] select, [data-panel="settings"] input, [data-panel="settings"] select')
     .forEach(i => { if (!/^s(Min|From|To|One)$/.test(i.id)) v.push(i.type === 'checkbox' ? i.checked : i.value); });
   return JSON.stringify([v, schedTimes]);
 }
@@ -848,6 +899,11 @@ function problems() {
   if (!(mt >= 10 && mt <= 600)) p.push('Longest PTT 10–600 s.');
   const io = +$('c_idle_off').value;
   if (!(io >= 0 && io <= 1440)) p.push('Switch-off time 0–1440 min.');
+  const cg = +$('c_capture_gain').value, pg = +$('c_playback_gain').value, pb = +$('c_tx_prebuffer_ms').value, lp = +$('c_listen_port').value;
+  if (!(cg >= 0 && cg <= 35)) p.push('RX audio gain 0–35.');
+  if (!(pg >= 0 && pg <= 37)) p.push('TX audio level 0–37.');
+  if (!(pb >= 50 && pb <= 1000)) p.push('Jitter buffer 50–1000 ms.');
+  if (!(lp >= 0 && lp <= 65535) || lp % 1) p.push('Listen port 0–65535.');
   if ($('c_wspr_sched_enabled').checked && !schedTimes.length) p.push('Schedule: add at least one time.');
   const mp = +($('m_port').value || 1883);
   if ($('m_enabled').checked && !$('m_host').value.trim()) p.push('MQTT: broker address missing.');
@@ -861,12 +917,27 @@ const save = () => guarded(async () => {
   const { p, call, loc, freqs } = problems();
   if (p.length) { toast(p.join(' ')); return; }
   await refresh();
+  const restartValues = {
+    radio: $('c_radio').value, baud: $('c_baud').value, capture_gain: String(Math.round(+$('c_capture_gain').value)),
+    playback_gain: String(Math.round(+$('c_playback_gain').value)), tx_prebuffer_ms: String(Math.round(+$('c_tx_prebuffer_ms').value)),
+    scope_div: $('c_scope_div').value, listen_port: String(Math.round(+$('c_listen_port').value)), audio_twice: $('c_audio_twice').checked ? '1' : '0',
+  };
+  const RESTART_DEFAULTS = { radio: 'ft710', baud: '', capture_gain: '35', playback_gain: '37', tx_prebuffer_ms: '250', scope_div: '5', listen_port: '50080', audio_twice: '0' };
+  const restarts = Object.keys(restartValues).some(k => restartValues[k] !== String(cfg[k] != null ? cfg[k] : RESTART_DEFAULTS[k]));
+  if (restarts && st && st.keyed) { toast('Not saved: the radio is transmitting, and these settings restart the service. Save again when it stops.'); return; }
+  /* a restart forgets that the schedule switched the radio on (it would stay on) and drops a queued slot */
+  const w = (st && st.wspr) || {}, sch = w.schedule || {};
+  if (restarts && (w.state && w.state !== 'idle' || w.left > 0 || sch.armed || sch.radio_switched_on || (sch.times && sch.next_s >= 0 && sch.next_s < 150))) {
+    toast('Not saved: a WSPR slot or series is under way, and these settings restart the service. Save again after it.'); return;
+  }
+  if (restarts && st && st.client && !confirm('These settings restart the service, so ' + (st.client_prog || st.client) + ' is disconnected. Save anyway?')) return;
   const values = {
     wspr_enabled: $('c_wspr_enabled').checked ? '1' : '0', wspr_call: call.toUpperCase(), wspr_locator: loc,
     wspr_power: String(Math.round(+$('c_wspr_power').value)), wspr_share: String(Math.round(+$('c_wspr_share').value)),
     allow_tx: $('c_allow_tx').checked ? '1' : '0', swr_max: String(+$('c_swr_max').value), max_tx: String(Math.round(+$('c_max_tx').value)),
     idle_off: String(Math.round(+$('c_idle_off').value)),
     wspr_sched_enabled: $('c_wspr_sched_enabled').checked ? '1' : '0', wspr_sched_power: $('c_wspr_sched_power').checked ? '1' : '0',
+    band_plan: $('c_band_plan').value, ...restartValues,
   };
   await ubus('uci', 'set', { config: 'mango-remote', section: 'main', values });
   await ubus('uci', 'delete', { config: 'mango-remote', section: 'main', option: 'wspr_freq' }).catch(e => { if (e instanceof AuthError) throw e; });
@@ -887,7 +958,7 @@ const save = () => guarded(async () => {
   });
   await ubus('uci', 'apply', { rollback: false });       /* commits; the server re-reads its settings file */
   snapshot = settingsState(); updateDirty();
-  toast('Saved – active in a few seconds');
+  toast(restarts ? 'Saved – the service restarts with the new settings' : 'Saved – active in a few seconds');
   setTimeout(() => guarded(async () => { await loadConfig(); await refresh(); }), 3000);
 });
 $('save').addEventListener('click', save);
@@ -1173,6 +1244,28 @@ function showTab(t) {
   if (!desktop.matches) window.scrollTo(0, 0);
 }
 document.querySelectorAll('#tabs button').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
+
+/* ---- log: the last lines, while the Settings tab is open (the ACL allows exactly this logread) ---- */
+async function refreshLog() {
+  if (tab !== 'settings' || !sid || document.hidden) return;
+  try {
+    const r = await ubus('file', 'exec', { command: '/sbin/logread', params: ['-e', 'mango-remote', '-l', '100'] });
+    const lines = (r.stdout || '').split('\n').map(l => l.replace(/^.*?mango-remote(-mqtt)?\[\d+\]: /, ''))
+      .filter(l => l.trim() && !/^\S+ stats /.test(l));   /* the counters every 30 s: on the Radio tab already */
+    const el = $('logText');
+    /* follow the newest line, unless someone scrolled up to read */
+    const follow = !el.dataset.read || el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+    el.textContent = lines.slice(-25).join('\n') || '(empty)';
+    el.dataset.read = '1';
+    if (follow) el.scrollTop = el.scrollHeight;
+  } catch (e) {
+    /* rpcd answers "permission denied" also when only this command is not in the ACL: no log, no log-out
+       (an expired session shows on the next status read) */
+    $('logText').textContent = '(no log access)';
+  }
+}
+setInterval(() => guarded(refreshLog), 5000);
+document.querySelector('#tabs button[data-tab="settings"]').addEventListener('click', () => guarded(refreshLog));
 $('topStatus').addEventListener('click', () => showTab('radio'));
 desktop.addEventListener('change', () => showTab(tab));
 

@@ -5,7 +5,7 @@
 			"file": {
 				"/tmp/mango-remote.status": [ "read" ],
 				"/tmp/mango-remote-mqtt.status": [ "read" ],
-				"/sbin/logread -e mango-remote -l 25": [ "exec" ]
+				"/sbin/logread -e mango-remote -l 100": [ "exec" ]
 			},
 			"uci": [ "mango-remote" ]
 		},
