@@ -1105,6 +1105,7 @@ static void on_radio_reply(const char *r) {
     body[0] = ++cat_seq;
     memcpy(body + 4, r, n);
     send_to(P_CAT, M_DATA | M_ACK, body, 4 + n, -1, 0);
+    send_to(P_CAT, M_DATA | M_ACK, body, 4 + n, -1, 0);   /* the unit sends every reply twice, same number */
     st.cat_out++;
 }
 
@@ -1134,7 +1135,7 @@ static void bin_done(void) {
     if (bin_n > BIN_RESEND_OVER) {
         memcpy(bin_again, bin_buf, 4 + bin_n); bin_again_n = 4 + bin_n;
         bin_again_at = now() + 0.1;
-    }
+    } else send_to(P_CAT, M_DATA | M_ACK, bin_buf, 4 + bin_n, -1, 0);   /* short: twice at once, as the unit */
     bin_n = bin_total = 0; bin_peek = 0;
 }
 
@@ -1610,8 +1611,9 @@ static void cat_table_load(const char *t) {
 static void unit_send_text(const char *text) {
     uint8_t b[8 + 256] = { sid };
     b[4] = UNIT_TEXT;
-    memcpy(b + 8, text, strnlen(text, 255));
-    send_to(P_CTRL, M_DATA | M_ACK, b, sizeof b, -1, 0);
+    size_t n = strnlen(text, 255);
+    memcpy(b + 8, text, n);
+    send_to(P_CTRL, M_DATA | M_ACK, b, 8 + n + 1, -1, 0);       /* the unit: the text and one NUL */
 }
 
 static void unit_send_page_ack(unsigned index) {
@@ -1746,7 +1748,7 @@ static void on_packet(int port, const uint8_t *buf, size_t len, const struct soc
         } else LOG("%s: logout for another session ignored", PORT_NAME[port]);
         break;
     case M_KEEPALIVE:
-        send_to(port, M_KEEPALIVE | M_ACK, zero8, 4, p.channel, 0);
+        send_to(port, M_KEEPALIVE | M_ACK, zero8, port == P_CTRL ? 1 : 4, p.channel, 0);   /* as the unit */
         break;
     case M_SETUP: {                                     /* acks carry the request's channel */
         /* SCU-LAN10 Remote sends every port open twice. A second answer to the
@@ -1760,11 +1762,11 @@ static void on_packet(int port, const uint8_t *buf, size_t len, const struct soc
             !memcmp(last_body, p.body, p.n) && t - last_t < 1.0) break;
         last_ch = p.channel; last_n = p.n < sizeof last_body ? p.n : sizeof last_body;
         memcpy(last_body, p.body, last_n); last_t = t;
-        send_to(port, M_SETUP | M_ACK, zero8, 8, p.channel, 0);
+        send_to(port, M_SETUP | M_ACK, zero8, 4, p.channel, 0);
         break;
     }
     case M_PORT_INIT:
-        send_to(port, M_PORT_INIT | M_ACK, zero8, 8, p.channel, 0);
+        send_to(port, M_PORT_INIT | M_ACK, zero8, 4, p.channel, 0);
         LOG("%s: port init from %s:%d", PORT_NAME[port], inet_ntoa(from->sin_addr), ntohs(from->sin_port));
         if (port == P_AUDIO) start_audio();
         else if (port == P_SCOPE) start_scope();
