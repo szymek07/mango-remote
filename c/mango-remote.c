@@ -156,6 +156,7 @@ static struct {
     const char *bind, *credentials, *cat, *ptt_port, *rec_cmd, *play_cmd, *mixer_cmd, *alsa_card;
     int base_port, baud, allow_tx, verbose, no_scope, prebuffer_ms, scope_div;
     double max_tx, idle_timeout, idle_timeout_tx, swr_max;
+    int audio_twice;                    /* every receive audio frame twice, as the unit */
     int listen_port;                    /* 0 = off */
     const char *listen_auth;            /* checks the page's session for the listen port; "" = no check */
     double idle_off;                    /* minutes; 0 = never */
@@ -499,7 +500,7 @@ static void on_rec_readable(void) {
         body[0] = rec_seq & 0xFF; body[1] = rec_seq >> 8;
         body[2] = 1; body[3] = CHANNELS;
         body[4] = RATE & 0xFF; body[5] = (RATE >> 8) & 0xFF;
-        /* body[8] resend 0, 9..15 reserved */
+        body[8] = opt.audio_twice ? 1 : 0;              /* resend count; 9..15 reserved */
         body[16] = 1000 & 0xFF; body[17] = 1000 >> 8;      /* playback latency */
         body[18] = 1000 & 0xFF; body[19] = 1000 >> 8;      /* record latency */
         body[20] = 100; body[21] = 100;
@@ -511,6 +512,7 @@ static void on_rec_readable(void) {
             rx_level_db = n && sum > 0 ? 10 * log10(sum / n / (32768.0 * 32768.0)) : -99;
         }
         send_to(P_AUDIO, M_DATA | M_ACK, body, sizeof body, -1, 0);
+        if (opt.audio_twice) send_to(P_AUDIO, M_DATA | M_ACK, body, sizeof body, -1, 0);   /* same number: a loss costs nothing */
         st.audio_out++;
         if (nlisten) listen_feed(rec_buf);
         rec_have = 0;
@@ -2365,7 +2367,7 @@ static void usage(void) {
         "                [--wspr-share PCT] [--wspr-level 0..1] [--wspr-time-file PATH|\"\"]\n"
         "                [--wspr-schedule HH:MM,... [--wspr-schedule-freqs HZ,...] [--wspr-schedule-power]]]\n"
         "               [--config FILE (key=value: allow_tx swr_max max_tx band_plan idle_off wspr_*; re-read on change)]\n"
-        "               [--listen-port N (receive audio for the page, 0 = off)]\n"
+        "               [--listen-port N (receive audio for the page, 0 = off)] [--audio-twice]\n"
         "               [--listen-auth CMD (%%s = session; \"\" = no check)]\n"
         "               [--no-scope] [-v]\n");
     exit(2);
@@ -2392,6 +2394,7 @@ int main(int argc, char **argv) {
         else if (ARG("--max-tx")) opt.max_tx = atof(argv[++i]);
         else if (ARG("--idle-timeout")) opt.idle_timeout = atof(argv[++i]);
         else if (ARG("--idle-timeout-tx")) opt.idle_timeout_tx = atof(argv[++i]);
+        else if (!strcmp(a, "--audio-twice")) opt.audio_twice = 1;
         else if (ARG("--rec-cmd")) opt.rec_cmd = argv[++i];
         else if (ARG("--play-cmd")) opt.play_cmd = argv[++i];
         else if (ARG("--mixer-cmd")) opt.mixer_cmd = argv[++i];

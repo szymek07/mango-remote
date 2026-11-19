@@ -172,6 +172,9 @@ return view.extend({
 		['4800', '9600', '19200', '38400', '115200'].forEach(function(v) { o.value(v); });
 		o.default = '';
 
+		o = s.option(form.Flag, 'audio_twice', _('Receive audio twice'), _('Every 10 ms audio frame goes out twice, as from the SCU-LAN10: twice the bandwidth (about 130 instead of 65 kB/s), but a lost packet costs nothing. For lossy links.'));
+		o.default = '0';
+
 		o = s.option(form.Value, 'listen_port', _('Listen port'), _('Receive audio for the phone page\'s Listen button (8 kHz, needs the page login). 0 = off.'));
 		o.datatype = 'or("0",port)';
 		o.placeholder = '50080';
