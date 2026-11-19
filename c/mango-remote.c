@@ -135,7 +135,7 @@ static size_t build_pkt(uint8_t *out, uint8_t seq, uint8_t channel, uint8_t msg,
     return 14 + n;
 }
 
-struct pkt { uint8_t seq, channel, msg; uint8_t body[8192]; size_t n; };
+struct pkt { uint8_t seq, channel, msg; uint8_t body[CAT_BIN_MAX + 64]; size_t n; };   /* E8 written to the radio: 10.7 kB */
 
 static int parse_pkt(const uint8_t *b, size_t len, struct pkt *p) {
     if (len < 14 || b[0] != 0x5A || b[1] != 0x5A || b[4] != 0x00 || b[5] != 0x01) return -1;
@@ -341,9 +341,22 @@ static void serial_lost(const char *why) {
     LOG("radio serial ports lost (%s); reopening", why);
 }
 
+/* The port is non-blocking: a long write (E8 to the radio, 10.7 kB, 2.8 s at 38400
+ * baud) goes in parts as the driver's buffer drains; the loop waits for that. */
 static int cat_write_n(const char *cmd, size_t n) {
     if (cat_fd < 0) { LOG("CAT %.*s not sent: radio serial port not open", (int)strnlen(cmd, n), cmd); return -1; }
-    if (write(cat_fd, cmd, n) != (ssize_t)n) { serial_lost(strerror(errno)); return -1; }
+    size_t o = 0; double t0 = now();
+    while (o < n) {
+        ssize_t w = write(cat_fd, cmd + o, n - o);
+        if (w > 0) { o += (size_t)w; continue; }
+        if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) && now() - t0 < 10) {
+            struct pollfd pw = { cat_fd, POLLOUT, 0 };
+            poll(&pw, 1, 100);
+            continue;
+        }
+        serial_lost(w < 0 ? strerror(errno) : "write stalled");
+        return -1;
+    }
     return 0;
 }
 static int cat_write(const char *cmd) { return cat_write_n(cmd, strlen(cmd)); }
@@ -871,15 +884,24 @@ static int bin_prefix(const char *c, size_t k) {
 }
 
 static void on_cat_text(const uint8_t *t, size_t n) {
-    char cmd[256]; size_t k = 0;
+    static char cmd[CAT_BIN_MAX + 16]; size_t k = 0;
     int bin = 0;                         /* this command has a binary parameter */
     for (size_t i = 0; i < n; i++) {
         if (k < sizeof cmd - 2) cmd[k++] = (char)t[i];
         if (!bin && nbin && t[i] != ';') { size_t s = 0; while (s < k && cmd[s] == ' ') s++; bin = bin_prefix(cmd + s, k - s); }
+        if (!bin && k == 2 && n - i > 64) {
+            /* a long command with binary data but not in the table, such as E9 (the
+             * memory channels written back, 10674 bytes): to the radio as it is too;
+             * one that keys never, it goes through on_cat_cmd's checks */
+            cmd[2] = 0;
+            for (size_t j = i + 1; j < n && !bin; j++) if (t[j] < 0x20 || t[j] >= 0x7F) bin = 1;
+            if (bin && (is_blocked_rx(cmd) || starts(cmd, "TX") || starts(cmd, "MX") || starts(cmd, "PS"))) bin = 0;
+        }
         if (bin && t[i] == ';') {
             /* a ';' in the parameter is data: the command ends at the end of the
-             * packet or where the next one starts (two upper-case letters) */
-            if (i + 1 < n && !(i + 2 < n && isupper(t[i + 1]) && isupper(t[i + 2]))) continue;
+             * packet or, for a short one, where the next one starts (two upper-case
+             * letters; in 10 kB of data such a pair comes up by chance) */
+            if (i + 1 < n && !(k <= 32 && i + 2 < n && isupper(t[i + 1]) && isupper(t[i + 2]))) continue;
             size_t s = 0; while (s < k && cmd[s] == ' ') s++;
             on_cat_bin(cmd + s, k - s);
             k = 0; bin = 0;

@@ -53,7 +53,7 @@ while True:
         break
     while b';' in buf:
         c, buf = buf.split(b';', 1)
-        c = c.decode() + ';'
+        c = c.decode('latin-1') + ';'      # binary parameters (SP..., E8) are not UTF-8
         log.write(f'{time.time() - t0:7.3f} {c}\n')
         r = None
         if c == 'AC;': r = tuner
