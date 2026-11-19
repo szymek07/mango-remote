@@ -1666,10 +1666,32 @@ static void on_unit_data(const struct pkt *p) {
     } else LOG("ctrl: unit data of kind %u (%zu bytes) ignored", kind, p->n);
 }
 
+/* The last port open answered, while the client has not moved on yet. Clients go
+ * one step at a time: SCU-LAN10 Remote sends the next open only once the previous
+ * one is answered, and the port inits after the last; POTACAT inits each port
+ * before it opens the next. So a new open or a port init shows that every answer
+ * before it arrived, and only the last one can be missing. Nothing for 0.5 s after
+ * it: it got lost and goes out again (up to three times, within the program's 3 s).
+ * Never more: a second answer to an open that did arrive is what upsets SCU-LAN10
+ * Remote (see M_SETUP). */
+static struct { double at; int tries; uint8_t ch; } open_wait[NPORTS];
+
+static void open_wait_tick(double t) {
+    static const uint8_t zero4[4] = { 0 };
+    for (int i = 1; i < NPORTS; i++) {
+        if (!open_wait[i].at || t - open_wait[i].at < 0.5) continue;
+        if (open_wait[i].tries >= 3) { open_wait[i].at = 0; continue; }
+        send_to(P_CTRL, M_SETUP | M_ACK, zero4, 4, open_wait[i].ch, 0);
+        open_wait[i].tries++; open_wait[i].at = t;
+        LOG("%s: the client did not go on 0.5 s after its open was answered: answer sent again", PORT_NAME[i]);
+    }
+}
+
 static void end_session(const char *why) {
     if (!client_on) return;
     LOG("session ended: %s", why);
     bin_again_n = 0;                    /* a pending copy is for this client only */
+    memset(open_wait, 0, sizeof open_wait);
     unkey("session ended");
     if (!nlisten) stop_audio();         /* a browser listening keeps the capture */
     stop_play();
@@ -1689,6 +1711,7 @@ static void new_session(const struct sockaddr_in *from, const char *user) {
     pthread_mutex_lock(&net_lock);
     memset(peer_ok, 0, sizeof peer_ok);
     memset(seqs, 0, sizeof seqs); scope_seq = 0;
+    memset(open_wait, 0, sizeof open_wait);
     peer[P_CTRL] = *from; peer_ok[P_CTRL] = 1;
     client_ip = from->sin_addr;
     pthread_mutex_unlock(&net_lock);
@@ -1765,9 +1788,13 @@ static void on_packet(int port, const uint8_t *buf, size_t len, const struct soc
         last_ch = p.channel; last_n = p.n < sizeof last_body ? p.n : sizeof last_body;
         memcpy(last_body, p.body, last_n); last_t = t;
         send_to(port, M_SETUP | M_ACK, zero8, 4, p.channel, 0);
+        memset(open_wait, 0, sizeof open_wait);         /* the opens before this one were answered */
+        for (int i = 1; i < NPORTS; i++)
+            if (CHANNEL_OF[i] == p.channel) { open_wait[i].at = t; open_wait[i].tries = 0; open_wait[i].ch = p.channel; }
         break;
     }
     case M_PORT_INIT:
+        memset(open_wait, 0, sizeof open_wait);         /* all answers arrived */
         send_to(port, M_PORT_INIT | M_ACK, zero8, 4, p.channel, 0);
         LOG("%s: port init from %s:%d", PORT_NAME[port], inet_ntoa(from->sin_addr), ntohs(from->sin_port));
         if (port == P_AUDIO) start_audio();
@@ -2493,7 +2520,7 @@ int main(int argc, char **argv) {
             cat_write("BI1;");
             bi_forced_off = 0;
         }
-        bin_resend_tick(t);
+        bin_resend_tick(t); open_wait_tick(t);
         if (t - last_status >= 1.0) { last_status = t; config_check(); idle_tick(t); lis_tick(t); baud_tick(t); write_status(t, started); }
         /* without a client (it reads them itself): FA and MD0 every 10 s, every 2 s while
          * someone listens, for the Listen card and so that front-panel tuning counts as

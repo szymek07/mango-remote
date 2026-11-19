@@ -67,6 +67,9 @@ while True:
         elif c == 'BI;': r = 'BI%s;' % state['bi']
         elif c == 'PS;': r = 'PS%s;' % state['power']
         elif c == 'MX;': r = 'MX0;'
+        elif c == 'AI;': r = 'AI%s;' % state.get('ai', '0')
+        elif c in ('AI0;', 'AI1;'): state['ai'] = c[2]
+        elif c == 'ID;': r = 'ID0800;'                # the FT-710's ID
         elif c == 'VX;': r = 'VX0;'
         elif c == 'TX;': r = 'TX' + tx_now() + ';'
         elif c == 'RM5;':
