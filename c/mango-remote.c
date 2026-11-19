@@ -1077,11 +1077,30 @@ static void on_radio_reply(const char *r) {
 /* A binary reply is complete: to the client unchanged and in one packet (10.7 kB
  * for E8). SCU-LAN10 Remote reports "FAILED" when E8 comes in 4096-byte pieces.
  * The server's own reply handling never sees it. */
+/* A reply too long for one Ethernet frame travels as IP fragments, and losing
+ * any one of them loses all of it (over a VPN, too). It goes out a second time,
+ * with the same sequence number, about 0.1 s later, as the unit sends every
+ * reply twice: clients drop the copy when the first one arrived. */
+#define BIN_RESEND_OVER 1400
+static uint8_t bin_again[4 + CAT_BIN_MAX];
+static size_t bin_again_n;
+static double bin_again_at;
+
+static void bin_resend_tick(double t) {
+    if (!bin_again_n || t < bin_again_at) return;
+    send_to(P_CAT, M_DATA | M_ACK, bin_again, bin_again_n, -1, 0);
+    bin_again_n = 0;
+}
+
 static void bin_done(void) {
     if (opt.verbose || fp_left > 0) LOG("cat: binary reply %.2s, %zu bytes, to the client", (const char *)bin_buf + 4, bin_n);
     bin_buf[0] = ++cat_seq; bin_buf[1] = bin_buf[2] = bin_buf[3] = 0;
     send_to(P_CAT, M_DATA | M_ACK, bin_buf, 4 + bin_n, -1, 0);
     st.cat_out++;
+    if (bin_n > BIN_RESEND_OVER) {
+        memcpy(bin_again, bin_buf, 4 + bin_n); bin_again_n = 4 + bin_n;
+        bin_again_at = now() + 0.1;
+    }
     bin_n = bin_total = 0; bin_peek = 0;
 }
 
@@ -1612,6 +1631,7 @@ static void on_unit_data(const struct pkt *p) {
 static void end_session(const char *why) {
     if (!client_on) return;
     LOG("session ended: %s", why);
+    bin_again_n = 0;                    /* a pending copy is for this client only */
     unkey("session ended");
     if (!nlisten) stop_audio();         /* a browser listening keeps the capture */
     stop_play();
@@ -2358,6 +2378,10 @@ int main(int argc, char **argv) {
             fprintf(stderr, "mango-remote: cannot bind %s:%d: %s\n", opt.bind, opt.base_port + i, strerror(errno));
             return 1;
         }
+        /* scope frames and long CAT replies are IP fragments: without DF a router in
+         * front of a tunnel with a smaller MTU splits them further instead of dropping them */
+        int pmtu = IP_PMTUDISC_DONT;
+        setsockopt(socks[i], IPPROTO_IP, IP_MTU_DISCOVER, &pmtu, sizeof pmtu);
     }
     LOG("listening on %s:%d-%d, CAT %s @ %d, PTT cat, %s", opt.bind, opt.base_port, opt.base_port + 3,
         opt.cat, opt.baud, opt.allow_tx ? "TX ALLOWED" : "receive only");
@@ -2406,6 +2430,7 @@ int main(int argc, char **argv) {
             cat_write("BI1;");
             bi_forced_off = 0;
         }
+        bin_resend_tick(t);
         if (t - last_status >= 1.0) { last_status = t; config_check(); idle_tick(t); lis_tick(t); write_status(t, started); }
         /* without a client (it reads them itself): FA and MD0 every 10 s, every 2 s while
          * someone listens, for the Listen card and so that front-panel tuning counts as
