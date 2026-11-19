@@ -341,6 +341,8 @@ static void serial_lost(const char *why) {
     LOG("radio serial ports lost (%s); reopening", why);
 }
 
+static double cat_unanswered_since;      /* first write without a valid reply since; 0 = answered */
+
 /* The port is non-blocking: a long write (E8 to the radio, 10.7 kB, 2.8 s at 38400
  * baud) goes in parts as the driver's buffer drains; the loop waits for that. */
 static int cat_write_n(const char *cmd, size_t n) {
@@ -357,6 +359,7 @@ static int cat_write_n(const char *cmd, size_t n) {
         serial_lost(w < 0 ? strerror(errno) : "write stalled");
         return -1;
     }
+    if (!cat_unanswered_since) cat_unanswered_since = now();
     return 0;
 }
 static int cat_write(const char *cmd) { return cat_write_n(cmd, strlen(cmd)); }
@@ -1001,8 +1004,17 @@ static void key_decide(void) {
 
 static void wspr_on_reply(const char *r);
 static void rs_on_reply(const char *r);
+static int baud_conf, baud_told;          /* the configured rate; a different one found was logged */
+
 static void on_radio_reply(const char *r) {
     if (opt.verbose) LOG("CAT < %s", r);
+    if ((isupper((unsigned char)r[0]) && isupper((unsigned char)r[1])) || !strcmp(r, "?;")) {
+        cat_unanswered_since = 0;        /* a real reply: the baud rate is right */
+        if (opt.baud != baud_conf && !baud_told) {
+            LOG("CAT: the radio answers at %d baud, not at the configured %d: set baud to %d (or CAT-1 RATE on the radio)", opt.baud, baud_conf, opt.baud);
+            baud_told = 1;
+        }
+    }
     rs_on_reply(r);
     wspr_on_reply(r);
     if (!strncmp(r, "RM6", 3) && strlen(r) >= 7 && swr_watching(now())) {
@@ -1839,6 +1851,28 @@ static void idle_tick(double t) {
     remote_on = 0; idle_since = t;
 }
 
+/* ---- CAT baud rate ------------------------------------------------------------ */
+/* The radio's CAT-1 RATE must match --baud (Yaesu's SCU-LAN10 setup: 115200 on the
+ * FT-710, 38400 on the FTDX10/FTDX101). With the radio on (its codec is there) and
+ * no valid reply for 8 s, the next rate is tried, so an update with a new default
+ * still finds a radio set to the old one; the log says which rate answered. */
+static void baud_tick(double t) {
+    static const int R[] = { 115200, 38400, 19200, 9600, 4800 };   /* the usual two first */
+    static int tries;
+    if (cat_fd < 0 || !cat_unanswered_since || t - cat_unanswered_since < 8 || !codec_present() || tx_busy()) return;
+    int nb = R[tries++ % 5];
+    if (nb == opt.baud) nb = R[tries++ % 5];
+    LOG("CAT: no answer for 8 s at %d baud with the radio on; trying %d", opt.baud, nb);
+    opt.baud = nb; baud_told = 0;
+    struct termios tio;
+    if (!tcgetattr(cat_fd, &tio)) {
+        cfsetispeed(&tio, baud_const(nb)); cfsetospeed(&tio, baud_const(nb));
+        tcsetattr(cat_fd, TCSANOW, &tio); tcflush(cat_fd, TCIOFLUSH);
+    }
+    cat_rxn = 0; bin_n = bin_total = 0; bin_peek = 0;
+    cat_unanswered_since = 0;            /* the next write starts the next 8 s */
+}
+
 static int tcp_listen(int port, const char *what) {
     int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     int one = 1;
@@ -2405,6 +2439,7 @@ int main(int argc, char **argv) {
         int pmtu = IP_PMTUDISC_DONT;
         setsockopt(socks[i], IPPROTO_IP, IP_MTU_DISCOVER, &pmtu, sizeof pmtu);
     }
+    baud_conf = opt.baud;
     LOG("listening on %s:%d-%d, CAT %s @ %d, PTT cat, %s", opt.bind, opt.base_port, opt.base_port + 3,
         opt.cat, opt.baud, opt.allow_tx ? "TX ALLOWED" : "receive only");
     apply_settings();
@@ -2453,7 +2488,7 @@ int main(int argc, char **argv) {
             bi_forced_off = 0;
         }
         bin_resend_tick(t);
-        if (t - last_status >= 1.0) { last_status = t; config_check(); idle_tick(t); lis_tick(t); write_status(t, started); }
+        if (t - last_status >= 1.0) { last_status = t; config_check(); idle_tick(t); lis_tick(t); baud_tick(t); write_status(t, started); }
         /* without a client (it reads them itself): FA and MD0 every 10 s, every 2 s while
          * someone listens, for the Listen card and so that front-panel tuning counts as
          * use (idle switch-off) */

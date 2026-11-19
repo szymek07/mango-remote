@@ -163,9 +163,14 @@ return view.extend({
 		o.datatype = 'range(0,1440)';
 		o.placeholder = '30';
 
-		o = s.option(form.ListValue, 'baud', _('CAT baud rate'), _('Must match the radio\'s CAT-1 RATE (OPERATION SETTING, GENERAL). Yaesu\'s SCU-LAN10 setup uses 115200 on the FT-710; long transfers such as the memory channel list take 0.9 s instead of 2.8 s.'));
+		o = s.option(form.ListValue, 'radio', _('Transceiver'));
+		o.value('ft710', 'FT-710'); o.value('ftdx10', 'FTDX10'); o.value('ftdx101', 'FTDX101D / FTDX101MP');
+		o.default = 'ft710';
+
+		o = s.option(form.ListValue, 'baud', _('CAT baud rate'), _('The same as the radio\'s CAT-1 RATE (OPERATION SETTING, GENERAL). By transceiver: what Yaesu\'s SCU-LAN10 setup uses (FT-710 115200, FTDX10/FTDX101 38400). With the radio on and no answer, the server tries the other rates and logs the one that answers.'));
+		o.value('', _('By transceiver'));
 		['4800', '9600', '19200', '38400', '115200'].forEach(function(v) { o.value(v); });
-		o.default = '38400';
+		o.default = '';
 
 		o = s.option(form.Value, 'listen_port', _('Listen port'), _('Receive audio for the phone page\'s Listen button (8 kHz, needs the page login). 0 = off.'));
 		o.datatype = 'or("0",port)';
