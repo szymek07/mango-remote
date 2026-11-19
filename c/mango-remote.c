@@ -108,6 +108,7 @@ enum { M_LOGOUT = 0x00, M_SETUP = 0x01, M_AUTH = 0x03, M_KEEPALIVE = 0x05, M_POR
 #define CHANNELS 2
 #define FRAME_BYTES 640            /* 10 ms of 16 kHz stereo S16LE */
 #define SCOPE_FRAME 4096
+#define CAT_BIN_MAX 16384        /* longest binary CAT reply (the FT-710's E8 is 10674 bytes) */
 static const uint8_t CAPS[6] = { 0x00, 0x01, 0x25, 0x01, 0x3F, 0x51 };
 static const uint8_t SYNC[4] = { 0xFF, 0x01, 0xEE, 0x01 };
 static uint8_t GT[256];
@@ -270,7 +271,7 @@ static struct {
 } st;
 
 static void send_to(int port, uint8_t msg, const uint8_t *body, size_t n, int channel, int scope_data) {
-    uint8_t buf[SCOPE_FRAME + 64];
+    uint8_t buf[(CAT_BIN_MAX > SCOPE_FRAME ? CAT_BIN_MAX : SCOPE_FRAME) + 64];
     pthread_mutex_lock(&net_lock);
     if (!peer_ok[port]) { pthread_mutex_unlock(&net_lock); return; }
     struct sockaddr_in to = peer[port];
@@ -690,8 +691,6 @@ static uint8_t cat_seq;
 /* Replies that are binary rather than ';'-terminated text, from the table a client
  * sends after login ("putfile catcmd_table"): total length, prefix length, prefix.
  * The FT-710's E8 reply, for one, is 10674 bytes: "E8", binary, ';'. */
-#define CAT_BIN_MAX 16384
-#define CAT_BIN_CHUNK 4096              /* the size of a scope frame: clients take that much per packet */
 static struct { size_t total, plen; char pfx[16]; } bin_tab[64];
 static int nbin;
 static uint8_t bin_buf[4 + CAT_BIN_MAX]; /* 4 bytes of packet header room, then the reply */
@@ -1075,17 +1074,14 @@ static void on_radio_reply(const char *r) {
     st.cat_out++;
 }
 
-/* A binary reply is complete: to the client unchanged, in packets of up to
- * CAT_BIN_CHUNK bytes. The server's own reply handling never sees it. */
+/* A binary reply is complete: to the client unchanged and in one packet (10.7 kB
+ * for E8). SCU-LAN10 Remote reports "FAILED" when E8 comes in 4096-byte pieces.
+ * The server's own reply handling never sees it. */
 static void bin_done(void) {
     if (opt.verbose || fp_left > 0) LOG("cat: binary reply %.2s, %zu bytes, to the client", (const char *)bin_buf + 4, bin_n);
-    for (size_t o = 0; o < bin_n; o += CAT_BIN_CHUNK) {
-        size_t k = bin_n - o < CAT_BIN_CHUNK ? bin_n - o : CAT_BIN_CHUNK;
-        uint8_t *p = bin_buf + o;               /* the header goes over the 4 bytes before: already sent */
-        p[0] = ++cat_seq; p[1] = p[2] = p[3] = 0;
-        send_to(P_CAT, M_DATA | M_ACK, p, 4 + k, -1, 0);
-        st.cat_out++;
-    }
+    bin_buf[0] = ++cat_seq; bin_buf[1] = bin_buf[2] = bin_buf[3] = 0;
+    send_to(P_CAT, M_DATA | M_ACK, bin_buf, 4 + bin_n, -1, 0);
+    st.cat_out++;
     bin_n = bin_total = 0; bin_peek = 0;
 }
 
