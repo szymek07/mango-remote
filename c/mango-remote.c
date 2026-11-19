@@ -1886,11 +1886,18 @@ static void idle_tick(double t) {
 /* The radio's CAT-1 RATE must match --baud (Yaesu's SCU-LAN10 setup: 115200 on the
  * FT-710, 38400 on the FTDX10/FTDX101). With the radio on (its codec is there) and
  * no valid reply for 8 s, the next rate is tried, so an update with a new default
- * still finds a radio set to the old one; the log says which rate answered. */
+ * still finds a radio set to the old one; the log says which rate answered.
+ * Not in the first 30 s after the codec appears: a radio that is just being
+ * switched on does not answer CAT yet, and trying other rates then cost the
+ * scheduled WSPR slot half a minute of CAT (2026-11-19, 18:02). */
 static void baud_tick(double t) {
     static const int R[] = { 115200, 38400, 19200, 9600, 4800 };   /* the usual two first */
     static int tries;
-    if (cat_fd < 0 || !cat_unanswered_since || t - cat_unanswered_since < 8 || !codec_present() || tx_busy()) return;
+    static double codec_since;
+    if (!codec_present()) { codec_since = 0; return; }
+    if (!codec_since) codec_since = t;
+    if (t - codec_since < 30) return;
+    if (cat_fd < 0 || !cat_unanswered_since || t - cat_unanswered_since < 8 || tx_busy()) return;
     int nb = R[tries++ % 5];
     if (nb == opt.baud) nb = R[tries++ % 5];
     LOG("CAT: no answer for 8 s at %d baud with the radio on; trying %d", opt.baud, nb);
