@@ -6,13 +6,15 @@ commands write them. The CW keyer behaves
 like the FT-710's: KY plays the text from KM (or inline) for its Morse length
 and TX0; does NOT stop it. stuck.txt simulates a key held down by RF on the
 rear KEY jack: "key" = keeps transmitting until PS0;, "bi" = BI0; ends it,
-"nopo" = stays in TX state without output power. radio.raw gets every byte received.
+"nopo" = stays in TX state without output power. AC003; tunes for tune.txt seconds
+(default 2; "hang" = until PS0;, "swr" = 2 s and no match) and reports it in RI0;
+like the FT-710; AC002; gets "?;" as on the FT-710. radio.raw gets every byte received.
 """
 import os, sys, time, tty
 fd = os.open(sys.argv[1], os.O_RDWR | os.O_NOCTTY)
 tty.setraw(fd)
 tuner = sys.argv[2] if len(sys.argv) > 2 else 'AC001;'
-state = {'TX': '0', 'ky_end': 0.0, 'bi': '1', 'power': '1'}
+state = {'TX': '0', 'ky_end': 0.0, 'bi': '1', 'power': '1', 'tune_end': 0.0, 'hi_swr': '0'}
 km = {}
 log = open(sys.argv[3] if len(sys.argv) > 3 else 'radio.log', 'a', buffering=1)
 here = os.path.dirname(os.path.abspath(log.name))
@@ -28,8 +30,19 @@ def val(name, default):
         return default
 
 
+def tuning():
+    """A tune (AC003;) is running."""
+    global tuner
+    if state['tune_end'] and time.time() >= state['tune_end']:
+        state['tune_end'] = 0.0
+        tuner = 'AC001;'
+    return state['tune_end'] > 0
+
+
 def tx_now():
-    """The TX state right now, with the keyer and a stuck key taken into account."""
+    """The TX state right now, with the keyer, a tune and a stuck key taken into account."""
+    if tuning():
+        return '1'
     if state['ky_end']:
         stuck = val('stuck.txt', '')
         if stuck in ('key', 'nopo') or (stuck == 'bi' and state['bi'] == '1'):
@@ -56,7 +69,14 @@ while True:
         c = c.decode('latin-1') + ';'      # binary parameters (SP..., E8) are not UTF-8
         log.write(f'{time.time() - t0:7.3f} {c}\n')
         r = None
-        if c == 'AC;': r = tuner
+        if c == 'AC;': r = 'AC002;' if tuning() else tuner
+        elif c == 'AC002;': r = '?;'
+        elif c == 'AC003;':
+            how = val('tune.txt', '2')
+            state['hi_swr'] = '1' if how == 'swr' else '0'
+            state['tune_end'] = time.time() + (1e9 if how == 'hang' else 2.0 if how == 'swr' else float(how))
+        elif c == 'RI0;':
+            r = 'RI0%s0%s0%s00;' % (state['hi_swr'], tx_now(), '1' if tuning() else '0')
         elif c == 'FA;': r = 'FA%09d;' % int(val('fa.txt', '7107000'))
         elif c == 'FB;': r = 'FB%09d;' % int(val('fb.txt', '14074000'))
         elif c == 'ST;': r = 'ST%s;' % val('st.txt', '0')
@@ -97,8 +117,10 @@ while True:
             state['ky_end'] = time.time() + units * 1.2 / wpm + 0.3
         elif c in ('BI0;', 'BI1;'): state['bi'] = c[2]
         elif c in ('TX1;', 'TX2;'): state['TX'] = c[2]
-        elif c == 'TX0;': state['TX'] = '0'        # does not stop a running KY message
-        elif c == 'PS0;': state['TX'] = '0'; state['ky_end'] = 0.0; state['power'] = '0'
+        elif c == 'TX0;':
+            state['TX'] = '0'                       # does not stop a running KY message
+            if val('tune.txt', '2') != 'hang': state['tune_end'] = 0.0
+        elif c == 'PS0;': state['TX'] = '0'; state['ky_end'] = 0.0; state['tune_end'] = 0.0; state['power'] = '0'
         elif c == 'PS1;': state['power'] = '1'
         if r:
             os.write(fd, r if isinstance(r, bytes) else r.encode())

@@ -209,15 +209,16 @@ input[type=range] { width: 100%; accent-color: var(--accent); min-height: 36px; 
       <button data-tab="settings">Settings</button>
     </nav>
 
-    <!-- ===== Radio: state, power, unkey, send WSPR now ===== -->
+    <!-- ===== Radio: state, power, tune, unkey, send WSPR now ===== -->
     <div class="panel" data-panel="radio">
       <section class="card">
         <h2>Radio</h2>
         <div id="txState" class="big">…</div>
         <div id="txBarWrap" class="bar" hidden><i id="txBar"></i></div>
         <div id="statusRows" style="margin-top:8px"></div>
-        <div class="grid2" style="margin-top:12px">
+        <div class="grid3" style="margin-top:12px">
           <button id="pwr">Radio on</button>
+          <button id="atu">Tune</button>
           <button id="unkey" class="danger">Unkey</button>
         </div>
       </section>
@@ -536,6 +537,7 @@ function render() {
     barWrap.hidden = false; $('txBar').style.width = Math.min(100, (w.elapsed_s || 0) / WSPR_S * 100) + '%';
   } else if (st.keyed === 'ptt') tx.innerHTML = '<span class="bad">PTT ' + st.keyed_s.toFixed(0) + ' s</span>';
   else if (st.keyed === 'cw') tx.innerHTML = '<span class="bad">CW message</span>';
+  else if (st.keyed === 'tune') tx.innerHTML = '<span class="bad">Tuning</span>';
   else if (st.power === 'off') tx.innerHTML = '<span style="color:var(--muted)">Radio off</span>';
   else if (st.power === 'unknown') tx.innerHTML = '<span class="bad">Radio not connected</span>';
   else tx.innerHTML = '<span class="ok">Receive</span>';
@@ -543,7 +545,7 @@ function render() {
   const ts = $('topStatus'); ts.hidden = false;
   const onAir = !!st.keyed;
   ts.textContent = st.keyed === 'wspr' ? 'WSPR ' + Math.round(w.elapsed_s || 0) + '/111 s' : st.keyed === 'ptt' ? 'PTT ' + st.keyed_s.toFixed(0) + ' s'
-    : st.keyed === 'cw' ? 'CW' : st.power === 'off' ? 'Radio off' : st.power === 'unknown' ? 'No radio' : st.client ? (st.client_prog || st.client_name || 'Client') : 'Receive';
+    : st.keyed === 'cw' ? 'CW' : st.keyed === 'tune' ? 'Tuning' : st.power === 'off' ? 'Radio off' : st.power === 'unknown' ? 'No radio' : st.client ? (st.client_prog || st.client_name || 'Client') : 'Receive';
   ts.className = 'status ' + (onAir ? 'on-air' : st.power === 'off' ? 'off' : st.power === 'unknown' ? 'problem' : 'rx');
 
   let rows = '';
@@ -558,13 +560,15 @@ function render() {
   if (st.idle_off_s >= 0 && st.power === 'on')
     rows += row('Switches off', 'in ' + mins(Math.round(st.idle_off_s)) + ' unless used', st.idle_off_s < 300 ? 'warn' : '');
   if (st.listeners > 0) rows += row('Listening', st.listeners + ' browser' + (st.listeners > 1 ? 's' : ''));
-  if (st.keyed) rows += row('SWR', st.swr_last.toFixed(2) + ' (peak ' + st.swr_peak.toFixed(2) + ')', st.swr_last > 2 ? 'warn' : '');
+  if (st.tune_last) rows += row('Tuner', esc(st.tune_last), /^(refused|stopped)|no match/.test(st.tune_last) ? 'warn' : '');
+  if (st.keyed && st.keyed !== 'tune') rows += row('SWR', st.swr_last.toFixed(2) + ' (peak ' + st.swr_peak.toFixed(2) + ')', st.swr_last > 2 ? 'warn' : '');
   if (st.last_refusal && st.last_refusal_age_s >= 0 && st.last_refusal_age_s < 900)
     rows += row('Last refusal', esc(st.last_refusal) + ' (' + mins(st.last_refusal_age_s) + ' ago)', 'warn');
   $('statusRows').innerHTML = rows;
   $('pwr').textContent = st.power === 'off' ? 'Radio on' : st.power === 'unknown' ? 'No radio' : 'Radio off';
   $('pwr').className = st.power === 'off' ? 'primary' : '';
   $('pwr').disabled = st.power === 'unknown';
+  $('atu').disabled = st.power !== 'on' || !!st.keyed || !st.allow_tx;
   $('listenCard').hidden = !st.listen_port;
   renderListen();
   if ($('nameClient')) $('nameClient').onclick = () => nameClient(st.client_mac, st.client_name);
@@ -628,6 +632,11 @@ $('pwr').addEventListener('click', () => {
   else if (confirm('Switch the radio off?')) ctl('power off', 'Radio power off sent');
 });
 $('unkey').addEventListener('click', () => ctl('unkey', 'Unkey sent'));
+/* the radio's tuner on the dial frequency; the server checks it like a transmission */
+$('atu').addEventListener('click', () => {
+  if (st && confirm('Tune the antenna on ' + fmtFreq(st.freq) + ' MHz? The radio transmits a carrier for a few seconds.'))
+    ctl('atu tune', 'Tune started');
+});
 $('nMinus').addEventListener('click', () => { n = Math.max(1, n - 1); $('nOut').textContent = n; renderPlan(); });
 $('nPlus').addEventListener('click', () => { n = Math.min(30, n + 1); $('nOut').textContent = n; renderPlan(); });
 $('every').addEventListener('change', renderPlan);

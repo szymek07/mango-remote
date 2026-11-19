@@ -17,7 +17,8 @@ Because the router is an ordinary Linux machine, it can do more than the box it 
 
 - Checks before every transmission: tuner on, frequency inside the band plan, power within the licence
   class, SWR guard while keyed, a longest-PTT limit, and `TX0;` after a client goes quiet.
-- A web page for the phone: radio on and off, unkey, the client that is connected and which program it
+- A web page for the phone: radio on and off, tune (the radio's tuner, checked like a transmission),
+  unkey, the client that is connected and which program it
   runs.
 - A WSPR beacon generated on the router, sent on request or on a daily schedule that switches the radio on
   before and off after, with a map of who heard it (from wspr.live).
@@ -92,11 +93,16 @@ On the Mango: `/usr/share/mango-remote/mango-remote`, service `/etc/init.d/mango
 `/etc/mango-remote/credentials` (line 1 user, line 2 password, mode 600), settings `/etc/config/mango-remote`
 (`allow_tx` off by default). The server writes `/tmp/mango-remote.status`
 (JSON, every second) and reads `/tmp/mango-remote.ctl`, which accepts only `power on`, `power off`, `unkey`,
-`tune HZ`, `mode LSB|USB|CW-U|CW-L|AM|FM|DATA-U|DATA-L|RTTY-L|RTTY-U` (refused while transmitting), `wspr next`, `wspr send N K [HZ,HZ...]` (N transmissions, one in every K-th slot, on these dial frequencies in turn from the first) and `wspr cancel` – the web page cannot send arbitrary CAT. Packages: `kmod-usb-audio kmod-usb-serial-cp210x alsa-utils`.
+`atu tune` (the radio's tuner on the dial frequency: `AC003;` on the FT-710, which answers `?;` to `AC002;`,
+`AC002;` on the others; band plan and power checked as for a carrier there, the tuner may be off; the end
+read from `RI0;` on the FT-710, `TX;` on the others, the SWR (`RM6;`) at the end shown; no SWR guard while it tunes, the stuck-TX watchdog
+after; stopped after 30 s), `tune HZ`, `mode LSB|USB|CW-U|CW-L|AM|FM|DATA-U|DATA-L|RTTY-L|RTTY-U` (refused while transmitting), `wspr next`, `wspr send N K [HZ,HZ...]` (N transmissions, one in every K-th slot, on these dial frequencies in turn from the first) and `wspr cancel` – the web page cannot send arbitrary CAT. Packages: `kmod-usb-audio kmod-usb-serial-cp210x alsa-utils`.
 
 Checked against the simulated radio: `TX1;` and `KY` go out only after `AC001;` and are refused on
 `AC000;` or without an answer; `TX0;` after 2 s of client silence; commands queued behind a held-back
-`TX0;` keep their order.
+`TX0;` keep their order. `atu tune`: refused outside the band plan, above the power limit and receive-only;
+done when the radio's tune digit drops, high SWR reported; unkey stops it; a tune that hangs gets `TX0;`
+after 30 s and the watchdog switches the radio off.
 
 Only one client at a time, like the real unit: a second login from the same address takes the session
 over. Close POTACAT before measuring with the test client.

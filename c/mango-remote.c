@@ -151,6 +151,7 @@ static int parse_pkt(const uint8_t *b, size_t len, struct pkt *p) {
 /* ---- options ----------------------------------------------------------- */
 static struct {
     const char *band_plan, *status_file, *ctl_fifo;
+    const char *radio;                  /* ft710 | ftdx10 | ftdx101: how the tuner is started */
     const char *wspr_call, *wspr_locator, *wspr_freqs, *wspr_time_file, *wspr_schedule, *wspr_sched_freqs, *config_file;
     int wspr_power, wspr_share; double wspr_level;
     const char *bind, *credentials, *cat, *ptt_port, *rec_cmd, *play_cmd, *mixer_cmd, *alsa_card;
@@ -165,7 +166,7 @@ static struct {
                    "\"object\":\"luci-app-mango-remote\",\"function\":\"read\"}'",
     .wspr_call = "", .wspr_locator = "", .wspr_freqs = "", .wspr_time_file = "/tmp/mango-remote.ntp", .wspr_schedule = "", .wspr_sched_freqs = "", .config_file = "",
     .wspr_power = 5, .wspr_share = 20, .wspr_level = 0.5,
-    .band_plan = "de-a", .status_file = "/tmp/mango-remote.status", .ctl_fifo = "/tmp/mango-remote.ctl",
+    .radio = "ft710", .band_plan = "de-a", .status_file = "/tmp/mango-remote.status", .ctl_fifo = "/tmp/mango-remote.ctl",
     .bind = "0.0.0.0", .credentials = "/etc/mango-remote/credentials", .cat = "auto", .ptt_port = "auto",
     .rec_cmd = "arecord -q -D plughw:CARD=Device -r 16000 -c 2 -f S16_LE -t raw --buffer-time=100000 --period-time=10000",
     .play_cmd = "aplay -q -D plughw:CARD=Device -r 16000 -c 2 -f S16_LE -t raw --buffer-time=600000 --period-time=20000 --start-delay=250000",
@@ -698,6 +699,19 @@ static char pending_key[64];            /* a key command waiting for the pre-key
 enum { H_AC = 1, H_FA = 2, H_FB = 4, H_ST = 8, H_FT = 16, H_MD = 32, H_PC = 64, H_KS = 128, H_ALL = 255 };
 static struct { char ac[8]; long fa, fb; char st, ft, md; int pc, ks; unsigned have; } kc;
 static double pending_deadline;
+/* ATU tune (the page's Tune button or a client's AC002;/AC003;), checked like a key:
+ * band plan and power as a carrier on the dial frequency, the tuner may be off (the
+ * tune switches it on). Running from tune_at until the radio says it is over: the
+ * FT-710's RI0; (tune digit, as Yaesu's software polls it), TX; on the others. No
+ * SWR guard meanwhile (the SWR is high until the tuner has matched); the stuck-TX
+ * watchdog checks receive afterwards. */
+static double tune_at, tune_poll_t;     /* tune_at 0 = no tune running */
+static int tune_seen;                   /* the radio reported tuning */
+static double tune_swr;                 /* last SWR read while it tuned (RM6;), 0 = none */
+static int tune_turn;
+static char tune_trace[400];            /* every SWR reading of the tune, for the log */
+static char tune_last[96];              /* result of the last tune, for the page */
+#define TUNE_MAX_S 30.0
 static char delayed_unkey[16];
 static double delayed_unkey_at;
 /* CAT commands that arrive while a TX0; is held back wait behind it, so a
@@ -724,6 +738,7 @@ static int is_cw(const char *c) { return starts(c, "KY"); }     /* KY01; sends k
 /* AC002; starts a tune on most Yaesus; the FT-710 rejects it and tunes on AC003; (POTACAT
  * rig-models.js). Both transmit, so both are receive-only blocked. */
 static int is_tune(const char *c) { return starts(c, "AC002") || starts(c, "AC003"); }
+static int is_ft710(void) { return !strcmp(opt.radio, "ft710"); }
 static int is_blocked_rx(const char *c) { return is_key(c) || is_cw(c) || is_tune(c); }
 
 /* ---- SWR guard ----------------------------------------------------------- */
@@ -802,6 +817,13 @@ static void expect_rx_from(double t) {
 static void unkey(const char *why) {
     pending_key[0] = 0;
     cw_abort(why);
+    if (tune_at > 0) {
+        LOG("ATU tune stopped (%s): TX0;", why);
+        snprintf(tune_last, sizeof tune_last, "stopped: %s", why);
+        tune_at = 0;
+        cat_write("TX0;");
+        expect_rx_from(now() + 1.0);
+    }
     if (keyed_at <= 0) return;
     LOG("PTT off: %s, sending TX0;", why);
     keyed_at = 0;
@@ -817,19 +839,24 @@ static void note_refusal(const char *fmt, ...) {
     LOG("%s", last_refusal);
 }
 
+/* Hold back a key command until the pre-key reads are answered (see key_decide). */
+static void prekey_start(const char *cmd) {
+    snprintf(pending_key, sizeof pending_key, "%s", cmd);
+    pending_deadline = now() + 0.8;
+    memset(&kc, 0, sizeof kc);
+    own_query("AC;"); own_query("FA;"); own_query("FB;"); own_query("ST;");
+    own_query("FT;"); own_query("MD0;"); own_query("PC;"); own_query("KS;");
+}
+
 static void note_power_on(const char *who);
 static void on_cat_cmd(const char *cmd) {
     if (!opt.allow_tx && is_blocked_rx(cmd)) { st.blocked++; note_refusal("CAT blocked (receive only): %s", cmd); return; }
     if (starts(cmd, "PS1")) note_power_on("the client");
-    if (is_key(cmd) || is_cw(cmd)) {                    /* CW transmits too: same tuner check */
+    if (is_key(cmd) || is_cw(cmd) || is_tune(cmd)) {   /* CW and the tuner transmit too: same checks */
         if (delayed_unkey[0]) flush_delayed_unkey();    /* finish the previous unkey first */
         if (pending_key[0]) return;                     /* one key at a time */
-        snprintf(pending_key, sizeof pending_key, "%s", cmd);
-        pending_deadline = now() + 0.8;
-        memset(&kc, 0, sizeof kc);
-        /* the key runs once all of these are answered and pass (see key_decide) */
-        own_query("AC;"); own_query("FA;"); own_query("FB;"); own_query("ST;");
-        own_query("FT;"); own_query("MD0;"); own_query("PC;"); own_query("KS;");
+        if (tune_at > 0) { note_refusal("CAT %s refused: the tuner is still tuning", cmd); return; }
+        prekey_start(cmd);
         return;
     }
     if (is_unkey(cmd)) {
@@ -951,20 +978,30 @@ static void key_decide(void) {
     char buf[160];
     long f = (kc.st != '0' || kc.ft == '1') ? kc.fb : kc.fa;   /* split or TX on VFO B */
     long lo, hi;
-    int beacon = !strcmp(pending_key, WSPR_KEY);
+    int beacon = !strcmp(pending_key, WSPR_KEY), tune = is_tune(pending_key);
     occupied(kc.md, f, &lo, &hi);
     if (beacon) { lo = f + 1400; hi = f + 1600; }      /* the beacon's signal is 1420..1580 Hz above the dial */
+    if (tune) { lo = f - 500; hi = f + 500; }           /* a carrier on the dial frequency, checked as CW */
     if (beacon && client_on) why = "a client is connected";
     else if (beacon && f != wspr_freq) { snprintf(buf, sizeof buf, "the radio would transmit on %.4f MHz, not %.4f MHz (split?)", f / 1e6, wspr_freq / 1e6); why = buf; }
     else if (beacon && kc.md != 'C') { snprintf(buf, sizeof buf, "mode %c is not DATA-U", kc.md); why = buf; }
     else if (now() < swr_lockout_until) why = "SWR guard tripped less than 10 s ago";
     else if (now() < key_lockout_until) why = "the stuck-TX watchdog switched the radio off less than 60 s ago";
-    else if (strcmp(kc.ac, "AC001;")) { snprintf(buf, sizeof buf, "tuner not on (radio says %s, AC001; required)", kc.ac); why = buf; }
-    else why = plan_problem(lo, hi, kc.pc, kc.md);
+    else if (tune && strcmp(kc.ac, "AC000;") && strcmp(kc.ac, "AC001;")) { snprintf(buf, sizeof buf, "the tuner is busy (radio says %s)", kc.ac); why = buf; }
+    else if (!tune && strcmp(kc.ac, "AC001;")) { snprintf(buf, sizeof buf, "tuner not on (radio says %s, AC001; required)", kc.ac); why = buf; }
+    else why = plan_problem(lo, hi, kc.pc, tune ? '3' : kc.md);
     if (why) {
         st.blocked++;
-        note_refusal("%s %s refused: %s", beacon ? "WSPR beacon:" : "CAT", beacon ? "transmission" : pending_key, why);
+        note_refusal("%s %s refused: %s", beacon ? "WSPR beacon:" : tune ? "ATU tune" : "CAT", beacon ? "transmission" : pending_key, why);
         if (beacon) wspr_end("refused", 0);
+        if (tune) snprintf(tune_last, sizeof tune_last, "refused: %s", why);
+    } else if (tune) {
+        swr_high = 0; swr_peak = 0; stuck_from = 0; delayed_unkey[0] = 0;
+        tune_at = now(); tune_poll_t = tune_at; tune_seen = 0; tune_swr = 0; tune_turn = 0; tune_trace[0] = 0;
+        snprintf(tune_last, sizeof tune_last, "tuning on %.4f MHz", f / 1e6);
+        LOG("ATU tune (%s): %.4f MHz, %d W", pending_key, f / 1e6, kc.pc);
+        st.cat_in++;
+        cat_write(pending_key);
     } else if (beacon) {
         swr_high = 0; swr_peak = 0; stuck_from = 0; delayed_unkey[0] = 0;
         pending_key[0] = 0;
@@ -1006,6 +1043,59 @@ static void key_decide(void) {
 
 static void wspr_on_reply(const char *r);
 static void rs_on_reply(const char *r);
+
+/* The tune is over (ok: the radio said so); the watchdog makes sure it is in receive. */
+static void tune_end(const char *fmt, ...) {
+    va_list ap; va_start(ap, fmt);
+    vsnprintf(tune_last, sizeof tune_last, fmt, ap);
+    va_end(ap);
+    LOG("ATU tune: %s", tune_last);
+    if (tune_trace[0]) LOG("ATU tune: SWR readings (s:SWR, 0 = no RF):%s", tune_trace);
+    tune_at = 0;
+    expect_rx_from(now() + 0.5);
+}
+
+/* FT-710 RI0; reply: RI, P1 (0), high SWR, REC/PLAY, TX/RX, -, tune, scan, busy. */
+static void tune_on_reply(const char *r) {
+    if (tune_at <= 0) return;
+    size_t n = strlen(r);
+    int running, high = 0;
+    if (!strncmp(r, "RM6", 3) && n >= 7) {          /* 0 in receive: only readings with RF count */
+        int raw = (r[3] - '0') * 100 + (r[4] - '0') * 10 + (r[5] - '0');
+        if (raw > 0) tune_swr = swr_from_raw(raw);
+        size_t k = strlen(tune_trace);
+        if (k + 16 < sizeof tune_trace)
+            snprintf(tune_trace + k, sizeof tune_trace - k, " %.1f:%.1f", now() - tune_at, raw > 0 ? swr_from_raw(raw) : 0.0);
+        return;
+    }
+    if (is_ft710() && !strncmp(r, "RI", 2) && n == 11) { running = r[7] != '0'; high = r[3] != '0'; }
+    else if (!is_ft710() && !strncmp(r, "TX", 2) && n == 4) running = r[2] != '0';
+    else return;
+    if (running) { tune_seen = 1; return; }
+    if (tune_seen) {
+        char sw[24] = "";
+        if (tune_swr > 0) snprintf(sw, sizeof sw, ", SWR %.1f", tune_swr);
+        tune_end("done after %.1f s%s%s", now() - tune_at, sw, high ? ", high SWR: the tuner found no match" : "");
+    }
+}
+
+static void tune_tick(double t) {
+    if (tune_at <= 0 || cat_fd < 0) return;
+    if (t - tune_at > TUNE_MAX_S) {
+        note_refusal("ATU tune still running after %.0f s: TX0;", TUNE_MAX_S);
+        snprintf(tune_last, sizeof tune_last, "stopped: still tuning after %.0f s", TUNE_MAX_S);
+        tune_at = 0;
+        cat_write("TX0;");
+        expect_rx_from(t + 1.0);
+        return;
+    }
+    if (!tune_seen && t - tune_at > 3.0) {
+        tune_end("the radio never reported tuning (refused, or a stored match was quick)");
+        return;
+    }
+    /* in turn: the tune state, the SWR (the last reading before the end is the result) */
+    if (t - tune_poll_t >= 0.25) { tune_poll_t = t; own_query(tune_turn++ & 1 ? "RM6;" : is_ft710() ? "RI0;" : "TX;"); }
+}
 static int baud_conf, baud_told;          /* the configured rate; a different one found was logged */
 
 static void on_radio_reply(const char *r) {
@@ -1019,6 +1109,7 @@ static void on_radio_reply(const char *r) {
     }
     rs_on_reply(r);
     wspr_on_reply(r);
+    tune_on_reply(r);
     if (!strncmp(r, "RM6", 3) && strlen(r) >= 7 && swr_watching(now())) {
         int raw = (r[3] - '0') * 100 + (r[4] - '0') * 10 + (r[5] - '0');
         double swr = swr_from_raw(raw);
@@ -1852,7 +1943,7 @@ static int radio_on(double t) {
 
 /* Something transmits or is about to: frequency and mode stay as they are. */
 static int tx_busy(void) {
-    return keyed_at > 0 || pending_key[0] || delayed_unkey[0] || wspr_state != W_IDLE || now() < cw_watch_until;
+    return keyed_at > 0 || pending_key[0] || delayed_unkey[0] || wspr_state != W_IDLE || now() < cw_watch_until || tune_at > 0;
 }
 
 /* ---- idle switch-off (idle_off) ----------------------------------------------- */
@@ -2087,7 +2178,8 @@ static void write_status(double t, double started) {
     fputs(",\"client_name\":", f); json_str(f, client_on ? client_name : "");
     fputs(",\"client_prog\":", f); json_str(f, client_on ? client_prog : "");
     fprintf(f, ",\"session_s\":%.0f,\"keyed\":", client_on ? t - session_start : 0);
-    json_str(f, keyed_at > 0 ? (wspr_state >= W_TX ? "wspr" : "ptt") : (t < cw_watch_until ? "cw" : ""));
+    json_str(f, keyed_at > 0 ? (wspr_state >= W_TX ? "wspr" : "ptt") : t < cw_watch_until ? "cw" : tune_at > 0 ? "tune" : "");
+    fputs(",\"tune_last\":", f); json_str(f, tune_last);
     {   /* on: codec there or the radio said PS1; off: no codec and PS0; or no answer */
         int codec = codec_present();
         int answered = ps_answer_t > 0 && t - ps_answer_t < 10;
@@ -2196,9 +2288,17 @@ static void on_ctl_readable(void) {
             }
             if (b[0] && tx_busy()) note_refusal("control: %s refused while transmitting", line);
             else if (b[0]) { LOG("control: %s (%s)", line, b); cat_write(b); idle_since = now(); }
+        } else if (!strcmp(line, "atu tune")) {
+            /* the tuner on the dial frequency: AC003; on the FT-710 (it answers ?; to
+             * AC002;), AC002; on the others, as Yaesu's software does */
+            const char *c = is_ft710() ? "AC003;" : "AC002;";
+            if (!opt.allow_tx) { st.blocked++; note_refusal("control: tune refused (receive only)"); snprintf(tune_last, sizeof tune_last, "refused: receive only"); }
+            else if (tx_busy()) note_refusal("control: tune refused while transmitting");
+            else if (!radio_on(now())) { note_refusal("control: tune refused, the radio is off"); snprintf(tune_last, sizeof tune_last, "refused: radio off"); }
+            else { LOG("control: ATU tune requested (%s)", c); idle_since = now(); prekey_start(c); }
         } else if (!strcmp(line, "unkey")) {
             LOG("control: unkey requested");
-            if (keyed_at > 0 || now() < cw_watch_until) unkey("unkey requested"); else cat_write("TX0;");
+            if (keyed_at > 0 || now() < cw_watch_until || tune_at > 0) unkey("unkey requested"); else cat_write("TX0;");
         } else if (!strcmp(line, "wspr next") || !strncmp(line, "wspr send ", 10)) {
             int n = 1, k = 1, bad = 0;
             char fl[256] = "", off[8] = "";
@@ -2396,7 +2496,7 @@ static void usage(void) {
         "               [--cat DEV|auto] [--ptt-port DEV|auto] [--baud N] [--max-tx S] [--idle-timeout S] [--idle-timeout-tx S]\n"
         "               [--rec-cmd CMD] [--play-cmd CMD] [--mixer-cmd CMD] [--alsa-card NAME]\n"
         "               [--tx-prebuffer-ms N] [--scope-div N (SPI 24 MHz >> N, 1..9)] [--swr-max R (0 = off)] [--band-plan de-a|us-e|us-a|us-g|us-t|none]\n"
-        "               [--status-file PATH] [--ctl FIFO]\n"
+        "               [--status-file PATH] [--ctl FIFO] [--radio ft710|ftdx10|ftdx101]\n"
         "               [--wspr-call CALL --wspr-locator LOC --wspr-freqs HZ[,HZ...] [--wspr-power W]\n"
         "                [--wspr-share PCT] [--wspr-level 0..1] [--wspr-time-file PATH|\"\"]\n"
         "                [--wspr-schedule HH:MM,... [--wspr-schedule-freqs HZ,...] [--wspr-schedule-power]]]\n"
@@ -2436,6 +2536,7 @@ int main(int argc, char **argv) {
         else if (ARG("--tx-prebuffer-ms")) opt.prebuffer_ms = atoi(argv[++i]);
         else if (ARG("--scope-div")) opt.scope_div = atoi(argv[++i]);   /* SPI clock = 24 MHz >> N */
         else if (ARG("--swr-max")) opt.swr_max = atof(argv[++i]);      /* 0 = SWR guard off */
+        else if (ARG("--radio")) opt.radio = argv[++i];                /* ft710 | ftdx10 | ftdx101 */
         else if (ARG("--band-plan")) opt.band_plan = argv[++i];        /* de-a | us-e | us-a | us-g | us-t | none */
         else if (ARG("--status-file")) opt.status_file = argv[++i];    /* JSON, rewritten every second; "" = off */
         else if (ARG("--ctl")) opt.ctl_fifo = argv[++i];               /* file: power on|power off|unkey; "" = off */
@@ -2518,6 +2619,7 @@ int main(int argc, char **argv) {
         if (pending_key[0] && t > pending_deadline) {
             st.blocked++;
             note_refusal("CAT %s refused: the radio did not answer all pre-key reads (have %#x of %#x)", pending_key, kc.have, H_ALL);
+            if (is_tune(pending_key)) snprintf(tune_last, sizeof tune_last, "refused: the radio did not answer");
             pending_key[0] = 0;
         }
         if (delayed_unkey[0] && t >= delayed_unkey_at) flush_delayed_unkey();
@@ -2563,6 +2665,7 @@ int main(int argc, char **argv) {
             own_query("RM6;");
         }
         wspr_tick(t);
+        tune_tick(t);
         sched_tick();
         if (keyed_at > 0 && wspr_state < W_TX && t - last_rx > 2.0) unkey("client silent for 2 s");
         /* client PTT: --max-tx; the beacon: one WSPR transmission and a margin */

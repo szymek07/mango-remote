@@ -56,6 +56,7 @@ start_service() {
 	cap=$(num "$cap" 35); play=$(num "$play" 37); max_tx=$(num "$max_tx" 90)
 	listen_port=$(num "$listen_port" 50080); idle_off=$(num "$idle_off" 30)
 	listen_port=${listen_port%%.*}
+	case "$radio" in ft710|ftdx10|ftdx101) ;; *) radio=ft710 ;; esac
 	# empty baud: what Yaesu's SCU-LAN10 setup uses for the radio (CAT-1 RATE)
 	case "$baud" in 4800|9600|19200|38400|115200) ;; *) case "$radio" in ftdx10|ftdx101) baud=38400 ;; *) baud=115200 ;; esac ;; esac
 	prebuf=${prebuf%%.*}; cap=${cap%%.*}; play=${play%%.*}; scope_div=${scope_div%%.*}   # integers
@@ -123,7 +124,7 @@ start_service() {
 	# c/mango-remote.c, static mipsel build
 	procd_set_param command /usr/share/mango-remote/mango-remote --credentials /etc/mango-remote/credentials \
 		--config "$conf" --scope-div "$scope_div" --tx-prebuffer-ms "$prebuf" \
-		--listen-port "$listen_port" --baud "$baud" ${twice:+--audio-twice} \
+		--listen-port "$listen_port" --baud "$baud" --radio "$radio" ${twice:+--audio-twice} \
 		--mixer-cmd "amixer -q -c Device sset 'Auto Gain Control' off; amixer -q -c Device sset Mic capture $cap; amixer -q -c Device sset Speaker playback $play unmute" \
 		--play-cmd "aplay -q -D plughw:CARD=Device -r 16000 -c 2 -f S16_LE -t raw --buffer-time=600000 --period-time=20000 --start-delay=$((prebuf * 1000))"
 	# local time for the schedule and the log (procd passes no TZ)
