@@ -155,7 +155,7 @@ static struct {
     int wspr_power, wspr_share; double wspr_level;
     const char *bind, *credentials, *cat, *ptt_port, *rec_cmd, *play_cmd, *mixer_cmd, *alsa_card;
     int base_port, baud, allow_tx, verbose, no_scope, prebuffer_ms, scope_div;
-    double max_tx, idle_timeout, swr_max;
+    double max_tx, idle_timeout, idle_timeout_tx, swr_max;
     int listen_port;                    /* 0 = off */
     const char *listen_auth;            /* checks the page's session for the listen port; "" = no check */
     double idle_off;                    /* minutes; 0 = never */
@@ -172,7 +172,7 @@ static struct {
     .mixer_cmd = "amixer -q -c Device sset 'Auto Gain Control' off; amixer -q -c Device sset Mic capture 35; "
                  "amixer -q -c Device sset Speaker playback 37 unmute",
     .alsa_card = "Device",
-    .base_port = 50000, .baud = 38400, .prebuffer_ms = 250, .scope_div = 5, .max_tx = 90, .idle_timeout = 10, .swr_max = 3.0,
+    .base_port = 50000, .baud = 38400, .prebuffer_ms = 250, .scope_div = 5, .max_tx = 90, .idle_timeout = 60, .idle_timeout_tx = 10, .swr_max = 3.0,
 };
 
 /* ---- helpers ----------------------------------------------------------- */
@@ -2357,7 +2357,7 @@ static void config_check(void) {
 static void usage(void) {
     fprintf(stderr,
         "usage: mango-remote [--bind ADDR] [--base-port N] [--credentials FILE] [--allow-tx]\n"
-        "               [--cat DEV|auto] [--ptt-port DEV|auto] [--baud N] [--max-tx S] [--idle-timeout S]\n"
+        "               [--cat DEV|auto] [--ptt-port DEV|auto] [--baud N] [--max-tx S] [--idle-timeout S] [--idle-timeout-tx S]\n"
         "               [--rec-cmd CMD] [--play-cmd CMD] [--mixer-cmd CMD] [--alsa-card NAME]\n"
         "               [--tx-prebuffer-ms N] [--scope-div N (SPI 24 MHz >> N, 1..9)] [--swr-max R (0 = off)] [--band-plan de-a|us-e|us-a|us-g|us-t|none]\n"
         "               [--status-file PATH] [--ctl FIFO]\n"
@@ -2391,6 +2391,7 @@ int main(int argc, char **argv) {
         else if (ARG("--baud")) opt.baud = atoi(argv[++i]);
         else if (ARG("--max-tx")) opt.max_tx = atof(argv[++i]);
         else if (ARG("--idle-timeout")) opt.idle_timeout = atof(argv[++i]);
+        else if (ARG("--idle-timeout-tx")) opt.idle_timeout_tx = atof(argv[++i]);
         else if (ARG("--rec-cmd")) opt.rec_cmd = argv[++i];
         else if (ARG("--play-cmd")) opt.play_cmd = argv[++i];
         else if (ARG("--mixer-cmd")) opt.mixer_cmd = argv[++i];
@@ -2543,7 +2544,9 @@ int main(int argc, char **argv) {
                 rec_started = t;
             } else rec_started = t;
         }
-        if (client_on && t - last_rx > opt.idle_timeout) end_session("client silent");
+        /* a silent client: 60 s as the unit, so a short WLAN gap does not end it; while
+         * something transmits 10 s, so a client that died does not hold the key */
+        if (client_on && t - last_rx > (tx_busy() ? opt.idle_timeout_tx : opt.idle_timeout)) end_session("client silent");
         if (client_on && t - last_stats > 30) {
             last_stats = t;
             LOG("stats cat_in=%lu cat_out=%lu audio_out=%lu tx_audio=%lu tx_dropped=%lu blocked=%lu scope_out=%lu swr_trips=%lu",
