@@ -45,7 +45,7 @@ On the FT-710 (menu names as on the radio):
 
 | Setting | Value | Why |
 |---|---|---|
-| CAT RATE | 38400 bps | the server opens the CAT port at 38400 |
+| CAT-1 RATE | 38400 or 115200 bps | the same as `baud` in `/etc/config/mango-remote` (default 38400). Yaesu's SCU-LAN10 setup uses 115200; with its program the memory channel transfers (10.7 kB) take 0.9 s instead of 2.8 s, and at 38400 its upload runs into a 2 s timeout |
 | SCU-LAN10 | ON | the band scope goes out over USB |
 | SSB MOD SOURCE | AUTO or USB | transmit audio from the network |
 | DATA MOD SOURCE | USB | needed for the WSPR beacon |

@@ -34,7 +34,7 @@ start_service() {
 		uci -q set mango-remote.main.allow_tx=1 && uci -q commit mango-remote && rm -f /etc/mango-remote/allow-tx
 	fi
 
-	local allow_tx swr_max band_plan scope_div prebuf cap play max_tx listen_port idle_off
+	local allow_tx swr_max band_plan scope_div prebuf cap play max_tx listen_port idle_off baud
 	local wspr_enabled wspr_call wspr_locator wspr_power wspr_share wspr_freq wspr_freqs
 	local sched_enabled sched_time sched_times sched_power sched_freq sched_freqs
 	local conf=/var/run/mango-remote.conf
@@ -49,10 +49,12 @@ start_service() {
 	config_get max_tx main max_tx 90
 	config_get listen_port main listen_port 50080
 	config_get idle_off main idle_off 30
+	config_get baud main baud 38400
 	swr_max=$(num "$swr_max" 3.0); scope_div=$(num "$scope_div" 5); prebuf=$(num "$prebuf" 250)
 	cap=$(num "$cap" 35); play=$(num "$play" 37); max_tx=$(num "$max_tx" 90)
 	listen_port=$(num "$listen_port" 50080); idle_off=$(num "$idle_off" 30)
 	listen_port=${listen_port%%.*}
+	case "$baud" in 4800|9600|19200|38400|115200) ;; *) baud=38400 ;; esac
 	prebuf=${prebuf%%.*}; cap=${cap%%.*}; play=${play%%.*}; scope_div=${scope_div%%.*}   # integers
 	case "$band_plan" in de-a|us-e|us-a|us-g|us-t|none) ;; *) band_plan=de-a ;; esac
 	config_get_bool wspr_enabled main wspr_enabled 0
@@ -118,7 +120,7 @@ start_service() {
 	# c/mango-remote.c, static mipsel build
 	procd_set_param command /usr/share/mango-remote/mango-remote --credentials /etc/mango-remote/credentials \
 		--config "$conf" --scope-div "$scope_div" --tx-prebuffer-ms "$prebuf" \
-		--listen-port "$listen_port" \
+		--listen-port "$listen_port" --baud "$baud" \
 		--mixer-cmd "amixer -q -c Device sset 'Auto Gain Control' off; amixer -q -c Device sset Mic capture $cap; amixer -q -c Device sset Speaker playback $play unmute" \
 		--play-cmd "aplay -q -D plughw:CARD=Device -r 16000 -c 2 -f S16_LE -t raw --buffer-time=600000 --period-time=20000 --start-delay=$((prebuf * 1000))"
 	# local time for the schedule and the log (procd passes no TZ)

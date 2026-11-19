@@ -163,6 +163,10 @@ return view.extend({
 		o.datatype = 'range(0,1440)';
 		o.placeholder = '30';
 
+		o = s.option(form.ListValue, 'baud', _('CAT baud rate'), _('Must match the radio\'s CAT-1 RATE (OPERATION SETTING, GENERAL). Yaesu\'s SCU-LAN10 setup uses 115200 on the FT-710; long transfers such as the memory channel list take 0.9 s instead of 2.8 s.'));
+		['4800', '9600', '19200', '38400', '115200'].forEach(function(v) { o.value(v); });
+		o.default = '38400';
+
 		o = s.option(form.Value, 'listen_port', _('Listen port'), _('Receive audio for the phone page\'s Listen button (8 kHz, needs the page login). 0 = off.'));
 		o.datatype = 'or("0",port)';
 		o.placeholder = '50080';
