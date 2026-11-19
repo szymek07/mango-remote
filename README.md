@@ -262,12 +262,23 @@ Ctrl+C.
 - Before login the unit answers nothing, only UDP 50000 is open; health checks are sent blind first.
 - Wrong user or password: **no** reply (no rejection).
 - Login fields are 33 bytes each (not 32), otherwise the unit stays silent.
-- The CAT baud rate on open must match the radio's CAT RATE (38400 by default); otherwise no replies.
+- The CAT baud rate on open must match the radio's CAT-1 RATE (Yaesu's setup: 115200 on the FT-710, 38400 on the
+  FTDX10/FTDX101); otherwise no replies. mango-remote uses its own `baud`/`radio` setting and finds a different rate.
 - Every CAT reply comes twice with the same packet number; turn auto information off with `AI0;` first.
 - Power on over the LAN: `PS1;` twice, then wait about 3 s.
 - CW: the FT-710 silently discards `KY0 <text>;`. What works: `KM1<text>;` (keyer memory 1), then
   `KY01;`, with `BI1;`, without `TX1;`. DTR/RTS keying does not exist in the SCU-LAN10 protocol.
 - After power-on the tuner can be off (`AC000;`): check it before every transmission.
+- A login while another client is connected takes over; the unit closes the old client's ports (ICMP port
+  unreachable), mango-remote just stops answering it. Login works with the radio off; CAT stays silent until `PS1;`.
+- A silent client loses its session after about 60 s (mango-remote: 60 s, 10 s while something transmits). Yaesu's
+  program logs out on exit (msg 00 on the ctrl port: 01, u32 session, u32 0); POTACAT does not.
+- Each port open comes twice and is answered once (4 bytes); the ctrl health check is answered with 1 byte.
+- Receive audio: every 10 ms frame twice with the same number (resend 1), 200 packets/s; mango-remote does that
+  only with `audio_twice`. The scope runs at 30 frames/s on the unit, about 15 on the Mango (USB 1.1).
+- SCU-LAN10 Remote: after login the text `putfile catcmd_table` on the ctrl port, answered "Ready", then a table of
+  the binary CAT replies (total length, prefix length, prefix), answered "Receive". Memory channel list: `E8;` reads
+  10674 bytes (one packet, sent twice), `E9` writes them back (10674 bytes, one packet; then `E8` to compare).
 - The unit's setup console: telnet TCP 2023, factory IP 192.168.49.1; commands `adduser NAME PASS`
   (password ≥ 10 characters), `setaddr IP MASK GW`, `getrmtport`, `reboot`.
 

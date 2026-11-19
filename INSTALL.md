@@ -150,7 +150,7 @@ ssh root@ROUTER '/etc/init.d/mango-remote disable; /etc/init.d/mango-remote stop
 
 | Symptom | Cause / fix |
 |---|---|
-| Client gets no answer at login | wrong user or password (the protocol does not reject, it stays silent), or another client is connected |
+| Client gets no answer at login | wrong user or password (the protocol does not reject, it stays silent). A login while another client is connected takes over its session |
 | "Audio missing" while the radio is on | the C-Media codec is not there: check the cable, then `cat /proc/asound/cards` |
 | Crackling transmit audio | the init script unbinds EHCI so the radio runs over OHCI; check `logread` for errors at that step |
 | Transmit refused | the reason is in the status ("last refusal") and in `logread -e mango-remote`: tuner off, out of band, SWR |
