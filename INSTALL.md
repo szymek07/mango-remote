@@ -3,19 +3,24 @@
 This turns a small OpenWrt router into a stand-in for Yaesu's SCU-LAN10: the FT-710 plugs into the
 router's USB port, and SCU-LAN10 clients (POTACAT and others) reach the radio over the network.
 
+**Where each step runs:** OpenWrt has no compiler. Only the package install (step 1.3) runs on the
+router's command line. You build mango-remote on a Linux or macOS computer, and `deploy.sh` copies it to
+the router over SSH (steps 3 to 5).
+
 Use at your own risk: the software keys a transmitter and comes without warranty or liability (see the
 [README](README.md) and `LICENSE`). Test with a dummy load or at low power first.
 
 ## What you need
 
 - **A router with OpenWrt and a USB port.** Tested on a GL.iNet GL-MT300N-V2 "Mango" (MT7628, 128 MB RAM,
-  16 MB flash) with OpenWrt 25.12. Other MT7628 routers should work as they are. For other CPUs, change
-  the target in `c/Makefile`.
+  16 MB flash) with OpenWrt 25.12. Other MT7628 routers should work as they are. For other CPUs (a
+  Raspberry Pi, for example) see "Other routers" in step 3; these are untested.
 - **An FT-710** with its USB cable (type B to type A) to the router.
 - **A ferrite ring on the USB cable** if you transmit with high power. Without one, the USB link can drop
   through RF.
-- **A Linux or macOS machine for the build** with [Zig](https://ziglang.org/) (built with 0.17) as the C
-  cross compiler, plus `ssh` and `tar`.
+- **A Linux or macOS computer for the build** with `git`, `make`, `ssh` and `tar`, and
+  [Zig](https://ziglang.org/download/) 0.17 or newer as the C cross compiler (download and unpack it,
+  or `brew install zig` on macOS). Zig is not needed on the router.
 
 ## 1. Set up the router
 
@@ -59,17 +64,28 @@ ssh root@ROUTER 'ls /dev/ttyUSB*; cat /proc/asound/cards'
 # /dev/ttyUSB0 /dev/ttyUSB1, and a C-Media "USB Audio Device"
 ```
 
-## 3. Build
+## 3. Build (on your computer)
 
 ```sh
-git clone <this repository> mango-remote && cd mango-remote
+git clone https://git.syslinx.org/phil/mango-remote.git && cd mango-remote
 make -C c                      # or: make -C c ZIG=/path/to/zig
 ```
 
 This builds `c/mango-remote-mipsel` and `c/mango-remote-mqtt-mipsel` (static, for the router) and the same two
 programs for your machine (for the tests in `c/test/`).
 
-## 4. Credentials for the clients
+**Other routers.** The router build targets the Mango's MIPS chip. For another CPU, override `MIPS` with
+a Zig target and build only the two router programs; they keep their names, so `deploy.sh` works as it
+is. For example, a Raspberry Pi 4 or 5 (64-bit ARM):
+
+```sh
+make -C c MIPS="-target aarch64-linux-musl -static -s" mango-remote-mipsel mango-remote-mqtt-mipsel
+```
+
+Run `uname -m` on the router if you are unsure: `aarch64` is 64-bit ARM, `armv7l` is
+`-target arm-linux-musleabihf`, `x86_64` is `-target x86_64-linux-musl`.
+
+## 4. Credentials for the clients (from your computer)
 
 Clients log in with a user name and password, as on the real SCU-LAN10. Choose a password of 10 or
 more characters (the real unit's rule) and store it on the router:
@@ -81,10 +97,10 @@ ssh root@ROUTER 'mkdir -p /etc/mango-remote && umask 077 && cat > /etc/mango-rem
 
 Line 1 is the user, line 2 the password. The file stays on the router (mode 600) and survives upgrades.
 
-## 5. Install
+## 5. Install (from your computer)
 
 ```sh
-./openwrt/deploy.sh ROUTER
+./openwrt/deploy.sh ROUTER     # ROUTER: the router's IP address or host name
 ```
 
 The script copies the server, the MQTT bridge, the init script, a default `/etc/config/mango-remote` (only
