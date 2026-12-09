@@ -34,7 +34,7 @@ start_service() {
 		uci -q set mango-remote.main.allow_tx=1 && uci -q commit mango-remote && rm -f /etc/mango-remote/allow-tx
 	fi
 
-	local allow_tx swr_max band_plan scope_div prebuf cap play max_tx listen_port idle_off baud radio twice
+	local allow_tx swr_max band_plan power_cap scope_div prebuf cap play max_tx listen_port idle_off baud radio twice
 	local wspr_enabled wspr_call wspr_locator wspr_power wspr_share wspr_freq wspr_freqs
 	local sched_enabled sched_time sched_times sched_power sched_freq sched_freqs
 	local conf=/var/run/mango-remote.conf
@@ -42,6 +42,7 @@ start_service() {
 	config_get_bool allow_tx main allow_tx 0
 	config_get swr_max main swr_max 3.0
 	config_get band_plan main band_plan de-a
+	config_get power_cap main power_cap
 	config_get scope_div main scope_div 5
 	config_get prebuf main tx_prebuffer_ms 250
 	config_get cap main capture_gain 35
@@ -61,6 +62,8 @@ start_service() {
 	case "$baud" in 4800|9600|19200|38400|115200) ;; *) case "$radio" in ftdx10|ftdx101) baud=38400 ;; *) baud=115200 ;; esac ;; esac
 	prebuf=${prebuf%%.*}; cap=${cap%%.*}; play=${play%%.*}; scope_div=${scope_div%%.*}   # integers
 	case "$band_plan" in de-a|us-e|us-a|us-g|us-t|none) ;; *) band_plan=de-a ;; esac
+	# one line; anything the server cannot parse stops every transmission (fail safe)
+	power_cap=$(printf '%s' "$power_cap" | tr -d '\n\r')
 	config_get_bool wspr_enabled main wspr_enabled 0
 	config_get wspr_call main wspr_call
 	config_get wspr_locator main wspr_locator
@@ -108,6 +111,7 @@ start_service() {
 		max_tx=$max_tx
 		idle_off=$idle_off
 		band_plan=$band_plan
+		power_cap=$power_cap
 		wspr_call=$wspr_call
 		wspr_locator=$wspr_locator
 		wspr_freqs=$wspr_freqs

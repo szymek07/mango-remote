@@ -694,6 +694,75 @@ static const char *plan_problem(long lo, long hi, int pc, char md) {
     return NULL;
 }
 
+/* ---- power caps (power_cap) ------------------------------------------------ */
+/* The station's own limits on top of the band plan, e.g. a transverter on 10 m
+ * that takes at most 5 W: "28000000-29700000:5" (Hz-Hz:W, comma separated). Checked
+ * before every key-down, CW message, tune and beacon slot, whatever the band plan
+ * (also with band_plan none); while transmitting a client's PC command above the
+ * cap is refused, and the radio's power is read every second, so turning the
+ * knob up mid-transmission unkeys it. */
+#define MAX_CAPS 8
+static struct { long lo, hi; int w; } caps[MAX_CAPS];
+static int ncaps;
+static int caps_bad;                    /* the setting did not parse: nothing may transmit */
+static char caps_text[200];             /* the setting as given, for the log and the status */
+static double caps_paused_until;        /* "cap pause MIN" from the page: no caps until then (not kept over a restart) */
+#define CAP_PAUSE_MAX_MIN 120
+
+/* Parses s into the cap table; returns 0 and leaves it empty on any error. */
+static int parse_power_caps(const char *s) {
+    ncaps = 0;
+    if (!s) return 1;
+    int n = 0;
+    while (*s) {
+        while (*s == ' ' || *s == ',') s++;
+        if (!*s) break;
+        char *e; long lo = strtol(s, &e, 10);
+        if (e == s || *e != '-') { ncaps = 0; return 0; }
+        s = e + 1; long hi = strtol(s, &e, 10);
+        if (e == s || *e != ':') { ncaps = 0; return 0; }
+        s = e + 1; long w = strtol(s, &e, 10);
+        if (e == s || (*e && *e != ',' && *e != ' ') || lo <= 0 || hi <= lo || w < 0 || w > 200 || n == MAX_CAPS) { ncaps = 0; return 0; }
+        caps[n].lo = lo; caps[n].hi = hi; caps[n].w = (int)w; n++;
+        s = e;
+    }
+    ncaps = n;
+    return 1;
+}
+
+/* Takes a new setting; logs only when it changed. A setting that does not parse
+ * refuses every transmission (a cap that silently vanished could destroy the
+ * equipment it protects). */
+static void set_power_caps(const char *s) {
+    if (!s) s = "";
+    if (!strcmp(s, caps_text) && (ncaps || caps_bad || !s[0])) return;
+    snprintf(caps_text, sizeof caps_text, "%s", s);
+    caps_bad = !parse_power_caps(s);
+    if (caps_bad) LOG("power_cap \"%s\" is invalid (want Hz-Hz:W[,Hz-Hz:W...]): transmitting refused until it is fixed", s);
+    else if (ncaps) {
+        char b[200] = ""; size_t o = 0;
+        for (int i = 0; i < ncaps && o < sizeof b; i++)
+            o += snprintf(b + o, sizeof b - o, "%s%.4f-%.4f MHz max %d W", i ? ", " : "", caps[i].lo / 1e6, caps[i].hi / 1e6, caps[i].w);
+        LOG("power caps: %s", b);
+    } else if (s[0] == 0) LOG("power caps: none");
+}
+
+/* NULL if `pc` watts on [lo, hi] is within every power cap it touches; else why not. */
+static const char *cap_problem(long lo, long hi, int pc) {
+    static char why[160];
+    if (caps_bad) return "the power_cap setting is invalid";   /* a pause does not cover a broken setting */
+    if (now() < caps_paused_until) return NULL;
+    for (int i = 0; i < ncaps; i++)
+        if (lo < caps[i].hi && hi > caps[i].lo && pc > caps[i].w) {
+            snprintf(why, sizeof why, "power %d W above the station's %d W cap at %.4f-%.4f MHz (power_cap)",
+                     pc, caps[i].w, caps[i].lo / 1e6, caps[i].hi / 1e6);
+            return why;
+        }
+    return NULL;
+}
+static long tx_lo, tx_hi;               /* what the current transmission occupies (0 = none) */
+static double cap_poll_t;
+
 static char pending_key[64];            /* a key command waiting for the pre-key reads */
 /* What the radio said in reply to the pre-key reads (AC; FA; FB; ST; FT; MD0; PC;). */
 enum { H_AC = 1, H_FA = 2, H_FB = 4, H_ST = 8, H_FT = 16, H_MD = 32, H_PC = 64, H_KS = 128, H_ALL = 255 };
@@ -874,6 +943,10 @@ static void on_cat_cmd(const char *cmd) {
             return;
         }
     }
+    if (starts(cmd, "PC") && isdigit((unsigned char)cmd[2]) && tx_hi > 0 && (keyed_at > 0 || tune_at > 0 || now() < cw_watch_until)) {
+        const char *why = cap_problem(tx_lo, tx_hi, atoi(cmd + 2));
+        if (why) { st.blocked++; note_refusal("CAT %s refused while transmitting: %s", cmd, why); return; }
+    }
     if (starts(cmd, "BI") && strlen(cmd) > 3) bi_forced_off = 0;   /* the client manages BK-IN itself */
     if (starts(cmd, "KM") && strlen(cmd) > 4 && cmd[2] >= '1' && cmd[2] <= '5') {
         snprintf(km_text[cmd[2] - '0'], sizeof km_text[0], "%.*s", (int)strlen(cmd) - 4, cmd + 3);
@@ -990,6 +1063,8 @@ static void key_decide(void) {
     else if (tune && strcmp(kc.ac, "AC000;") && strcmp(kc.ac, "AC001;")) { snprintf(buf, sizeof buf, "the tuner is busy (radio says %s)", kc.ac); why = buf; }
     else if (!tune && strcmp(kc.ac, "AC001;")) { snprintf(buf, sizeof buf, "tuner not on (radio says %s, AC001; required)", kc.ac); why = buf; }
     else why = plan_problem(lo, hi, kc.pc, tune ? '3' : kc.md);
+    if (!why) why = cap_problem(lo, hi, kc.pc);
+    if (!why) { tx_lo = lo; tx_hi = hi; cap_poll_t = 0; }   /* first power read at once */
     if (why) {
         st.blocked++;
         note_refusal("%s %s refused: %s", beacon ? "WSPR beacon:" : tune ? "ATU tune" : "CAT", beacon ? "transmission" : pending_key, why);
@@ -1126,6 +1201,14 @@ static void on_radio_reply(const char *r) {
                 cat_write("TX0;");
             }
         } else swr_high = 0;
+    }
+    if (!strncmp(r, "PC", 2) && strlen(r) >= 5 && isdigit((unsigned char)r[2]) && tx_hi > 0 && (keyed_at > 0 || tune_at > 0 || now() < cw_watch_until)) {
+        const char *why = cap_problem(tx_lo, tx_hi, atoi(r + 2));
+        if (why) {
+            note_refusal("POWER CAP: %s while transmitting: sending TX0;", why);
+            st.blocked++;
+            unkey("power cap");
+        }
     }
     if (!strncmp(r, "RM5", 3) && strlen(r) >= 7) {
         po_last = (r[3] - '0') * 100 + (r[4] - '0') * 10 + (r[5] - '0');
@@ -2172,6 +2255,7 @@ static void write_status(double t, double started) {
     FILE *f = fopen(tmp, "w"); if (!f) return;
     fprintf(f, "{\"uptime\":%.0f,\"allow_tx\":%s,\"band_plan\":", t - started, opt.allow_tx ? "true" : "false");
     json_str(f, opt.band_plan);
+    fprintf(f, ",\"power_cap\":"); json_str(f, caps_text); fprintf(f, ",\"power_cap_ok\":%s,\"power_cap_paused_s\":%.0f", caps_bad ? "false" : "true", caps_paused_until > t ? caps_paused_until - t : 0);
     fprintf(f, ",\"swr_max\":%.2f,\"client\":", opt.swr_max);
     json_str(f, client_on ? inet_ntoa(client_ip) : "");
     fputs(",\"client_mac\":", f); json_str(f, client_on ? client_mac : "");
@@ -2318,6 +2402,15 @@ static void on_ctl_readable(void) {
                 wspr_not_before = wspr_state != W_IDLE ? wspr_slot + 120.0 * k : 0;
                 LOG("control: WSPR beacon: %d transmission(s), one every %d min, from the next possible slot", n, 2 * k);
             }
+        } else if (!strncmp(line, "cap pause ", 10)) {
+            int m = atoi(line + 10);
+            if (m < 1 || m > CAP_PAUSE_MAX_MIN) LOG("control: cap pause MIN: 1..%d minutes", CAP_PAUSE_MAX_MIN);
+            else if (!ncaps) LOG("control: cap pause: no power caps set");
+            else if (caps_bad) note_refusal("control: cap pause refused: the power_cap setting is invalid, fix it first");
+            else { caps_paused_until = now() + 60.0 * m; LOG("control: POWER CAPS PAUSED for %d min (%s)", m, caps_text); }
+        } else if (!strcmp(line, "cap resume")) {
+            if (caps_paused_until > 0) LOG("control: power caps active again (resumed by hand)");
+            caps_paused_until = 0;
         } else if (!strcmp(line, "wspr cancel")) {
             LOG("control: WSPR beacon stopped");
             wspr_left = 0;
@@ -2402,7 +2495,7 @@ static void sched_tick(void) {
  * or station settings keeps the client session, a running series and the
  * schedule's state. Everything else stays a command-line option (restart). */
 static struct {
-    char call[16], locator[16], freqs[256], schedule[700], sched_freqs[256], band_plan[8];
+    char call[16], locator[16], freqs[256], schedule[700], sched_freqs[256], band_plan[8], power_cap[200];
     struct timespec mtime; off_t size;
 } cf;
 
@@ -2440,6 +2533,7 @@ static void read_config_file(void) {
     char line[800];
     cf.call[0] = cf.locator[0] = cf.freqs[0] = cf.schedule[0] = cf.sched_freqs[0] = 0;
     snprintf(cf.band_plan, sizeof cf.band_plan, "de-a");
+    cf.power_cap[0] = 0;
     int allow = 0, sched_pw = 0, seen_names = 0;
     double idle = 0;
     while (fgets(line, sizeof line, f)) {
@@ -2451,6 +2545,7 @@ static void read_config_file(void) {
         else if (!strcmp(line, "max_tx")) opt.max_tx = atof(v);
         else if (!strcmp(line, "idle_off")) idle = atof(v);
         else if (!strcmp(line, "band_plan") && plan_known(v)) snprintf(cf.band_plan, sizeof cf.band_plan, "%s", v);
+        else if (!strcmp(line, "power_cap")) snprintf(cf.power_cap, sizeof cf.power_cap, "%s", v);
         else if (!strcmp(line, "wspr_call")) snprintf(cf.call, sizeof cf.call, "%s", v);
         else if (!strcmp(line, "wspr_locator")) snprintf(cf.locator, sizeof cf.locator, "%s", v);
         else if (!strcmp(line, "wspr_freqs")) snprintf(cf.freqs, sizeof cf.freqs, "%s", v);
@@ -2465,6 +2560,7 @@ static void read_config_file(void) {
     if (opt.allow_tx && !allow && (keyed_at > 0 || now() < cw_watch_until)) unkey("transmitting no longer allowed");
     opt.allow_tx = allow;
     opt.band_plan = cf.band_plan;
+    set_power_caps(cf.power_cap);
     opt.wspr_call = cf.call; opt.wspr_locator = cf.locator; opt.wspr_freqs = cf.freqs;
     opt.wspr_schedule = cf.schedule; opt.wspr_sched_freqs = cf.sched_freqs; sched_power = sched_pw;
     if (opt.max_tx < 10) opt.max_tx = 10;
@@ -2500,7 +2596,8 @@ static void usage(void) {
         "               [--wspr-call CALL --wspr-locator LOC --wspr-freqs HZ[,HZ...] [--wspr-power W]\n"
         "                [--wspr-share PCT] [--wspr-level 0..1] [--wspr-time-file PATH|\"\"]\n"
         "                [--wspr-schedule HH:MM,... [--wspr-schedule-freqs HZ,...] [--wspr-schedule-power]]]\n"
-        "               [--config FILE (key=value: allow_tx swr_max max_tx band_plan idle_off wspr_*; re-read on change)]\n"
+        "               [--config FILE (key=value: allow_tx swr_max max_tx band_plan power_cap idle_off wspr_*; re-read on change)]\n"
+        "               [--power-cap Hz-Hz:W[,Hz-Hz:W...] (the station's own power limits, e.g. 28000000-29700000:5)]\n"
         "               [--listen-port N (receive audio for the page, 0 = off)] [--audio-twice]\n"
         "               [--listen-auth CMD (%%s = session; \"\" = no check)]\n"
         "               [--no-scope] [-v]\n");
@@ -2538,6 +2635,7 @@ int main(int argc, char **argv) {
         else if (ARG("--swr-max")) opt.swr_max = atof(argv[++i]);      /* 0 = SWR guard off */
         else if (ARG("--radio")) opt.radio = argv[++i];                /* ft710 | ftdx10 | ftdx101 */
         else if (ARG("--band-plan")) opt.band_plan = argv[++i];        /* de-a | us-e | us-a | us-g | us-t | none */
+        else if (ARG("--power-cap")) set_power_caps(argv[++i]);       /* Hz-Hz:W[,...], e.g. 28000000-29700000:5 */
         else if (ARG("--status-file")) opt.status_file = argv[++i];    /* JSON, rewritten every second; "" = off */
         else if (ARG("--ctl")) opt.ctl_fifo = argv[++i];               /* file: power on|power off|unkey; "" = off */
         else if (ARG("--wspr-call")) opt.wspr_call = argv[++i];
@@ -2664,9 +2762,14 @@ int main(int argc, char **argv) {
             swr_last_poll = t;
             own_query("RM6;");
         }
+        if (ncaps && tx_hi > 0 && cat_fd >= 0 && (keyed_at > 0 || tune_at > 0 || t < cw_watch_until) && t - cap_poll_t >= 1.0) {
+            cap_poll_t = t;
+            own_query("PC;");
+        }
         wspr_tick(t);
         tune_tick(t);
         sched_tick();
+        if (caps_paused_until > 0 && t >= caps_paused_until) { caps_paused_until = 0; LOG("power caps active again (pause over)"); }
         if (keyed_at > 0 && wspr_state < W_TX && t - last_rx > 2.0) unkey("client silent for 2 s");
         /* client PTT: --max-tx; the beacon: one WSPR transmission and a margin */
         if (keyed_at > 0 && wspr_state < W_TX && t - keyed_at > opt.max_tx) unkey("longer than --max-tx");

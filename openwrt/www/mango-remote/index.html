@@ -89,6 +89,9 @@ input[type=text], input[type=number], input[type=password], select {
 }
 .bands input:checked + span { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
 .bands input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+.caprow { display: grid; grid-template-columns: 1fr auto 76px auto auto; gap: 8px; align-items: center; }
+.caprow .cap-custom { grid-column: 1 / -1; }
+.caprow > span { color: var(--muted); }
 .switch { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 40px; }
 .switch input { width: 24px; height: 24px; accent-color: var(--accent); }
 .bar { height: 8px; border-radius: 99px; background: var(--line); overflow: hidden; margin-top: 8px; }
@@ -358,6 +361,14 @@ input[type=range] { width: 100%; accent-color: var(--accent); min-height: 36px; 
           <option value="us-t">USA, Technician (FCC Part 97)</option>
           <option value="none">No check</option>
         </select></div>
+        <div>
+          <label>Power limits for your equipment</label>
+          <div id="capRows" class="stack"></div>
+          <button type="button" id="capAdd" class="small" style="margin-top:8px">+ Add a limit</button>
+          <div id="capPauseBox" class="switch" style="margin-top:8px" hidden><span id="capPauseText"></span><button type="button" id="capPauseBtn" class="small"></button></div>
+          <input id="c_power_cap" type="hidden">
+        </div>
+        <p class="note" style="margin:0">For equipment that cannot take the radio's full power, e.g. a transverter on 10 m that takes 5 W. Above the limit the radio does not key; turned up while transmitting, it unkeys within a second. Applies on top of the band plan.</p>
       </section>
 
       <section class="card stack">
@@ -555,6 +566,17 @@ function render() {
       (st.client_mac ? ' <button class="small" id="nameClient" style="min-height:30px;padding:2px 10px">' + (st.client_name ? 'Rename device' : 'Name device') + '</button>' : '')
     : 'none', st.client ? 'warn' : '');
   if (!st.allow_tx) rows += row('Transmitting', 'blocked (Settings)', 'warn');
+  if (st.power_cap_ok === false) rows += row('Power caps', 'invalid setting: transmitting refused (Settings)', 'bad');
+  else if (st.power_cap) {
+    const caps = st.power_cap.split(/\s*,\s*/).map(c => {
+      const m = /^(\d+)-(\d+):(\d+)$/.exec(c);
+      return m ? esc((m[1] / 1e6).toFixed(3) + '–' + (m[2] / 1e6).toFixed(3) + ' MHz: max ' + m[3] + ' W') : esc(c);
+    }).join(' · ');
+    const btn = 'class="small" style="min-height:30px;padding:2px 10px"';
+    rows += st.power_cap_paused_s > 0
+      ? row('Power caps', '<strong>PAUSED</strong>, back in ' + mins(Math.round(st.power_cap_paused_s)) + ' · ' + caps + ' <button ' + btn + ' id="capResume">Resume now</button>', 'warn')
+      : row('Power caps', caps + ' <button ' + btn + ' id="capPause">Pause…</button>');
+  }
   if (!st.serial) rows += row('Radio link', 'no USB serial port (cable?)', 'bad');
   else if (st.power === 'on') rows += row('Radio link', st.codec ? 'CAT and audio ok' : 'CAT ok · audio missing', st.codec ? '' : 'bad');
   if (st.idle_off_s >= 0 && st.power === 'on')
@@ -572,6 +594,14 @@ function render() {
   $('listenCard').hidden = !st.listen_port;
   renderListen();
   if ($('nameClient')) $('nameClient').onclick = () => nameClient(st.client_mac, st.client_name);
+  if ($('capPause')) $('capPause').onclick = capPause;
+  if ($('capResume')) $('capResume').onclick = capResume;
+  /* the same in Settings, under the limits (active ones: what the server has, not unsaved edits) */
+  const pb = $('capPauseBox'), paused = st.power_cap_paused_s > 0;
+  pb.hidden = !st.power_cap || st.power_cap_ok === false;
+  $('capPauseText').innerHTML = paused ? '<strong class="warn">Paused</strong>, back in ' + mins(Math.round(st.power_cap_paused_s)) : 'Limits active';
+  $('capPauseBtn').textContent = paused ? 'Resume now' : 'Pause…';
+  $('capPauseBtn').onclick = paused ? capResume : capPause;
 
   let b = '';
   if (!w.enabled) { b += row('Beacon', 'off (see settings)', 'warn'); if (w.last) b += row('Why', esc(w.last), 'warn'); }
@@ -624,6 +654,14 @@ async function nameClient(mac, old) {
 }
 
 /* ---- control ---- */
+function capPause() {
+  const m = prompt('Pause the power limits for how many minutes (1–120)?\nThe radio may then key with its full power setting: only if the equipment the limit protects is disconnected.', '15');
+  if (m === null) return;
+  const n = Math.round(+m);
+  if (!(n >= 1 && n <= 120)) { toast('Pause: 1–120 minutes.'); return; }
+  ctl('cap pause ' + n, 'Power limits paused for ' + n + ' min');
+}
+function capResume() { ctl('cap resume', 'Power limits active again'); }
 async function ctl(cmd, msg) {
   await guarded(async () => { await ubus('file', 'write', { path: CTL, data: cmd + '\n' }); toast(msg); setTimeout(() => guarded(refresh), 600); });
 }
@@ -839,6 +877,7 @@ async function loadConfig() {
   $('c_max_tx').value = cfg.max_tx || '90';
   $('c_idle_off').value = cfg.idle_off != null ? cfg.idle_off : '30';
   $('c_band_plan').value = cfg.band_plan || 'de-a';
+  renderCaps(cfg.power_cap || '');
   $('c_radio').value = cfg.radio || 'ft710';
   $('c_baud').value = cfg.baud || '';
   $('c_capture_gain').value = cfg.capture_gain || '35';
@@ -868,10 +907,74 @@ async function loadConfig() {
 /* ---- unsaved changes: one save bar for the schedule and settings tabs ---- */
 let snapshot = '', defExtra = [];
 function defaultFreqs() { return [...$('defBands').querySelectorAll('input:checked')].map(i => i.value).concat(defExtra); }
+/* ---- power limits (power_cap: "Hz-Hz:W,...") ---- */
+const CAP_BANDS = [['160m', 1800000, 2000000], ['80m', 3500000, 4000000], ['60m', 5250000, 5450000], ['40m', 7000000, 7300000],
+  ['30m', 10100000, 10150000], ['20m', 14000000, 14350000], ['17m', 18068000, 18168000], ['15m', 21000000, 21450000],
+  ['12m', 24890000, 24990000], ['10m', 28000000, 29700000], ['6m', 50000000, 54000000]];
+function capRow(lo, hi, w) {
+  const band = CAP_BANDS.find(b => b[1] === lo && b[2] === hi);
+  const d = document.createElement('div'); d.className = 'caprow';
+  d.innerHTML = '<select class="capf cap-band" aria-label="band">' +
+    CAP_BANDS.map(b => '<option value="' + b[1] + '-' + b[2] + '">' + b[0] + '</option>').join('') +
+    '<option value="custom">Other range…</option></select>' +
+    '<span>max</span><input class="capf cap-w" type="number" inputmode="numeric" min="0" max="200" step="1" aria-label="watts"><span>W</span>' +
+    '<button type="button" class="small cap-del" aria-label="remove this limit" title="Remove">✕</button>' +
+    '<div class="cap-custom grid2" hidden><div><label>From (MHz)</label><input class="capf cap-lo" type="number" inputmode="decimal" step="0.001" min="0"></div>' +
+    '<div><label>To (MHz)</label><input class="capf cap-hi" type="number" inputmode="decimal" step="0.001" min="0"></div></div>';
+  const sel = d.querySelector('.cap-band');
+  sel.value = band ? band[1] + '-' + band[2] : 'custom';
+  d.querySelector('.cap-w').value = w;
+  if (!band) { d.querySelector('.cap-lo').value = lo ? lo / 1e6 : ''; d.querySelector('.cap-hi').value = hi ? hi / 1e6 : ''; }
+  d.querySelector('.cap-custom').hidden = !!band;
+  return d;
+}
+function renderCaps(text) {
+  const box = $('capRows'); box.innerHTML = '';
+  (text || '').split(',').map(c => c.trim()).filter(Boolean).forEach(c => {
+    const m = /^(\d+)-(\d+):(\d+)$/.exec(c);
+    if (m) box.appendChild(capRow(+m[1], +m[2], m[3]));
+  });
+  if (!box.children.length) box.innerHTML = '<span class="note" style="margin:0">No limits.</span>';
+  $('c_power_cap').value = capValue().text;
+}
+/* The setting from the rows, and what is wrong with it. */
+function capValue() {
+  const parts = [], errs = [];
+  $('capRows').querySelectorAll('.caprow').forEach(r => {
+    const sel = r.querySelector('.cap-band').value, w = r.querySelector('.cap-w').value.trim();
+    let lo, hi;
+    if (sel === 'custom') { lo = Math.round(+r.querySelector('.cap-lo').value * 1e6); hi = Math.round(+r.querySelector('.cap-hi').value * 1e6); }
+    else [lo, hi] = sel.split('-').map(Number);
+    if (!(lo > 0 && hi > lo)) errs.push('Power limit: give a range "from" below "to".');
+    if (w === '' || !(+w >= 0 && +w <= 200) || +w % 1) errs.push('Power limit: 0–200 W, whole watts.');
+    parts.push(lo + '-' + hi + ':' + Math.round(+w));
+  });
+  if (parts.length > 8) errs.push('Power limits: at most 8.');
+  return { text: errs.length ? '' : parts.join(','), errs: [...new Set(errs)] };
+}
+$('capAdd').addEventListener('click', () => {
+  const box = $('capRows');
+  if (!box.querySelector('.caprow')) box.innerHTML = '';
+  box.appendChild(capRow(28000000, 29700000, '5'));
+  $('c_power_cap').value = capValue().text; updateDirty();
+});
+$('capRows').addEventListener('change', ev => {
+  const r = ev.target.closest('.caprow');
+  if (r && ev.target.classList.contains('cap-band')) r.querySelector('.cap-custom').hidden = ev.target.value !== 'custom';
+  $('c_power_cap').value = capValue().text;
+});
+$('capRows').addEventListener('input', () => { $('c_power_cap').value = capValue().text; });
+$('capRows').addEventListener('click', ev => {
+  const b = ev.target.closest('.cap-del'); if (!b) return;
+  b.closest('.caprow').remove();
+  if (!$('capRows').querySelector('.caprow')) $('capRows').innerHTML = '<span class="note" style="margin:0">No limits.</span>';
+  $('c_power_cap').value = capValue().text; updateDirty();
+});
+
 function settingsState() {
   const v = [];
   document.querySelectorAll('[data-panel="sched"] input, [data-panel="sched"] select, [data-panel="settings"] input, [data-panel="settings"] select')
-    .forEach(i => { if (!/^s(Min|From|To|One)$/.test(i.id)) v.push(i.type === 'checkbox' ? i.checked : i.value); });
+    .forEach(i => { if (!/^s(Min|From|To|One)$/.test(i.id) && !i.classList.contains('capf')) v.push(i.type === 'checkbox' ? i.checked : i.value); });
   return JSON.stringify([v, schedTimes]);
 }
 function changes() {
@@ -914,6 +1017,7 @@ function problems() {
   if (!(pb >= 50 && pb <= 1000)) p.push('Jitter buffer 50–1000 ms.');
   if (!(lp >= 0 && lp <= 65535) || lp % 1) p.push('Listen port 0–65535.');
   if ($('c_wspr_sched_enabled').checked && !schedTimes.length) p.push('Schedule: add at least one time.');
+  p.push(...capValue().errs);
   const mp = +($('m_port').value || 1883);
   if ($('m_enabled').checked && !$('m_host').value.trim()) p.push('MQTT: broker address missing.');
   if (!(mp >= 1 && mp <= 65535)) p.push('MQTT: port 1–65535.');
@@ -946,7 +1050,7 @@ const save = () => guarded(async () => {
     allow_tx: $('c_allow_tx').checked ? '1' : '0', swr_max: String(+$('c_swr_max').value), max_tx: String(Math.round(+$('c_max_tx').value)),
     idle_off: String(Math.round(+$('c_idle_off').value)),
     wspr_sched_enabled: $('c_wspr_sched_enabled').checked ? '1' : '0', wspr_sched_power: $('c_wspr_sched_power').checked ? '1' : '0',
-    band_plan: $('c_band_plan').value, ...restartValues,
+    band_plan: $('c_band_plan').value, power_cap: capValue().text, ...restartValues,
   };
   await ubus('uci', 'set', { config: 'mango-remote', section: 'main', values });
   await ubus('uci', 'delete', { config: 'mango-remote', section: 'main', option: 'wspr_freq' }).catch(e => { if (e instanceof AuthError) throw e; });

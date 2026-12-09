@@ -16,6 +16,12 @@ static void beacon(const char *plan, long f, int pc, int expect_ok) {
     if ((!w) != expect_ok) fails++;
     printf("%s %-5s %9ld WSPR %4d W -> %s%s\n", (!w) == expect_ok ? "ok  " : "FAIL", plan, f, pc, w ? "refused: " : "allowed", w ? w : "");
 }
+static void cap(const char *setting, long f, char md, int pc, int expect_ok) {
+    set_power_caps(setting); long lo, hi; occupied(md, f, &lo, &hi);
+    const char *w = cap_problem(lo, hi, pc);
+    if ((!w) != expect_ok) fails++;
+    printf("%s cap %-36s %9ld MD%c %4d W -> %s%s\n", (!w) == expect_ok ? "ok  " : "FAIL", setting, f, md, pc, w ? "refused: " : "allowed", w ? w : "");
+}
 int main(void) {
     t("us-g", 14074000, 'C', 100, 1);   /* FT8 */
     t("us-g", 14200000, '2', 100, 0);   /* phone below 14.225 General */
@@ -58,6 +64,21 @@ int main(void) {
     t("de-a", 1880000, '1', 100, 0);    /* 75 W limit */
     t("de-a", 5357000, '2', 9, 1);
     t("de-a", 5357000, '2', 10, 0);
+    /* power_cap: the station's own limits (a 10 m transverter that takes 5 W) */
+    cap("28000000-29700000:5", 28174000, 'C', 5, 1);
+    cap("28000000-29700000:5", 28174000, 'C', 6, 0);
+    cap("28000000-29700000:5", 28174000, '2', 100, 0);
+    cap("28000000-29700000:5", 14074000, 'C', 100, 1);   /* other bands untouched */
+    cap("28000000-29700000:5", 27999000, '2', 100, 0);   /* USB 27.999 reaches into 28.000 */
+    cap("28000000-29700000:5", 27996000, '2', 100, 1);
+    cap("28000000-29700000:5,50000000-52000000:10", 50313000, 'C', 20, 0);
+    cap("28000000-29700000:5, 50000000-52000000:10", 50313000, 'C', 10, 1);
+    cap("", 28174000, 'C', 100, 1);                          /* no caps */
+    cap("28000000-29700000", 28174000, 'C', 1, 0);           /* invalid: nothing transmits */
+    cap("28.0-29.7:5", 14074000, 'C', 1, 0);                 /* invalid (MHz): nothing transmits */
+    cap("29700000-28000000:5", 14074000, 'C', 1, 0);         /* invalid: reversed */
+    cap("28000000-29700000:0", 28174000, 'C', 0, 1);
+    cap("28000000-29700000:0", 28174000, 'C', 1, 0);
     printf("%s\n", fails ? "FAILED" : "all passed");
     return fails != 0;
 }

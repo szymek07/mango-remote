@@ -125,6 +125,24 @@ that apply to you: the check is a safety net, not a substitute for knowing your 
 were last compared with 47 CFR 97.301, 97.303(h), 97.305 and 97.313 as amended by 91 FR 1430 (January 2026);
 `c/test/plan_test.c` checks cases from both rule sets.
 
+### Power caps
+
+`power_cap` (Settings tab "Power caps", `--power-cap`) adds the station's own limits on top of the band plan,
+for equipment that cannot take the radio's full power – a transverter on 10 m that takes 5 W, for example:
+`28000000-29700000:5` (Hz-Hz:W, up to 8, comma separated). A cap applies whenever the signal touches its
+range, also with `band_plan` `none`:
+
+- Before every key-down, CW message, tune and beacon slot the radio's power setting (`PC;`) must be at or
+  below the cap, or the key is refused.
+- While transmitting, a client's `PC` command above the cap is refused, and the server reads the power
+  every second: turned up at the radio, it unkeys (`TX0;`) within a second.
+- A setting that does not parse refuses every transmission until it is fixed, so a typo never removes a
+  cap silently. The log and the status (`power_cap`, `power_cap_ok`) show what is in force.
+- "Pause…" on the Radio tab (control command `cap pause MIN`, 1–120 min) lifts the caps for a while, for
+  when the equipment they protect is disconnected; "Resume now" (`cap resume`) ends it early. The pause
+  ends by itself, is not kept over a restart (`power_cap_paused_s` in the status counts down), and does not
+  cover an invalid setting. When it ends during a transmission above a cap, the next power read unkeys.
+
 ## WSPR beacon
 
 While no client is connected, mango-remote can send WSPR (type 1: plain callsign, 4-character locator, power in
