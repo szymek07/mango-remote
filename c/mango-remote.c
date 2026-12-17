@@ -1675,7 +1675,9 @@ static int ft_read(struct ft4222 *f, uint8_t *out, size_t n) {
 }
 
 /* Read until 16 bytes of the repeated sync pattern went by; the frame starts
- * where the pattern stops. Leaves the frame's first bytes in head/headn. */
+ * where the pattern stops. Frames follow back to back, so of the rest of the
+ * buffer only the partial frame at its end is kept (head/headn): the next read
+ * then continues exactly where that frame does. */
 static int ft_resync(struct ft4222 *f, uint8_t *head, size_t *headn) {
     static uint8_t b[16384];
     if (ft_read(f, b, sizeof b)) return -1;
@@ -1685,9 +1687,8 @@ static int ft_resync(struct ft4222 *f, uint8_t *head, size_t *headn) {
             if (++run == 16) {
                 size_t j = i + 1;
                 while (j < sizeof b && b[j] == SYNC[(j - i - 1) & 3]) j++;
-                *headn = sizeof b - j;
-                if (*headn > SCOPE_FRAME) *headn = SCOPE_FRAME;
-                memcpy(head, b + j, *headn);
+                *headn = (sizeof b - j) % SCOPE_FRAME;
+                memcpy(head, b + sizeof b - *headn, *headn);
                 return 1;
             }
         } else run = b[i] == SYNC[0] ? 1 : 0;
