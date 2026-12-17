@@ -4,8 +4,8 @@ This turns a small OpenWrt router into a stand-in for Yaesu's SCU-LAN10: the FT-
 router's USB port, and SCU-LAN10 clients (POTACAT and others) reach the radio over the network.
 
 **Where each step runs:** OpenWrt has no compiler. Only the package install (step 1.3) runs on the
-router's command line. You build mango-remote on a Linux or macOS computer, and `deploy.sh` copies it to
-the router over SSH (steps 3 to 5).
+router's command line. You build mango-remote on a Linux or macOS computer (on Windows: in WSL, see
+below), and `deploy.sh` copies it to the router over SSH (steps 3 to 5).
 
 Use at your own risk: the software keys a transmitter and comes without warranty or liability (see the
 [README](README.md) and `LICENSE`). Test with a dummy load or at low power first.
@@ -20,7 +20,25 @@ Use at your own risk: the software keys a transmitter and comes without warranty
   through RF.
 - **A Linux or macOS computer for the build** with `git`, `make`, `ssh` and `tar`, and
   [Zig](https://ziglang.org/download/) 0.17 or newer as the C cross compiler (download and unpack it,
-  or `brew install zig` on macOS). Zig is not needed on the router.
+  or `brew install zig` on macOS). Zig is not needed on the router. On Windows, use WSL (next section).
+
+### Windows: build in WSL
+
+The build and `deploy.sh` need a Linux shell. On Windows 10 or 11, WSL provides one (untested so far;
+please report what you find):
+
+1. In PowerShell as administrator: `wsl --install`, then restart Windows and open Ubuntu from the Start
+   menu.
+2. In Ubuntu: `sudo apt update && sudo apt install git make`. Take Zig from
+   [ziglang.org](https://ziglang.org/download/) (the `x86_64-linux` archive, unpacked, its folder on
+   `PATH` or passed as `make -C c ZIG=...`): Ubuntu's own package is older than 0.17.
+3. Create the SSH key inside WSL (`ssh-keygen -t ed25519`) and add `~/.ssh/id_ed25519.pub` to the router
+   (step 1.5). A key from Windows itself is not used in WSL.
+4. Keep the clone in the WSL home folder (`cd ~`), not under `/mnt/c`: there `git` and `make` are slow
+   and file modes get lost.
+
+From there on, every step runs in the Ubuntu window as on Linux. WSL reaches the router in your LAN
+without further setup.
 
 ## 1. Set up the router
 
