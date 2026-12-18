@@ -269,7 +269,8 @@ static char last_refusal[200]; static double last_refusal_t;
 static char user_ok[64], pass_ok[64];
 
 static struct {
-    unsigned long cat_in, cat_out, audio_out, tx_audio, tx_dropped, blocked, scope_out, swr_trips, stuck;
+    unsigned long cat_in, cat_out, audio_out, tx_audio, tx_dropped, blocked, scope_out, swr_trips, stuck,
+                  scope_skips, scope_resyncs;
 } st;
 
 static void send_to(int port, uint8_t msg, const uint8_t *body, size_t n, int channel, int scope_data) {
@@ -1715,6 +1716,18 @@ static void *scope_thread(void *arg) {
                     if (ft_read(&f, frame + have, SCOPE_FRAME - have)) { snprintf(err, sizeof err, "FT4222 read failed: %s", strerror(errno)); break; }
                     have = 0;
                     if (memcmp(frame + SCOPE_FRAME - 4, SYNC, 4)) {
+                        /* Now and then the radio hands out one 0xFF before a frame is ready (seen on an
+                         * FT-710, about once per 1000 frames, rarer at a slower SPI clock): the frame then
+                         * starts with FF and its SYNC run starts at 4081 instead of 4080. Drop that byte and
+                         * read one more; the end check above then confirms the frame. */
+                        if (frame[0] == 0xFF && !memcmp(frame + SCOPE_FRAME - 15, SYNC, 4) && !memcmp(frame + SCOPE_FRAME - 11, SYNC, 4) &&
+                            !memcmp(frame + SCOPE_FRAME - 7, SYNC, 4) && !memcmp(frame + SCOPE_FRAME - 3, SYNC, 3)) {
+                            memmove(frame, frame + 1, SCOPE_FRAME - 1);
+                            have = SCOPE_FRAME - 1;
+                            st.scope_skips++;
+                            continue;
+                        }
+                        st.scope_resyncs++;
                         if (ft_resync(&f, frame, &have) <= 0) { snprintf(err, sizeof err, "lost frame sync"); break; }
                         continue;
                     }
@@ -2278,9 +2291,10 @@ static void write_status(double t, double started) {
             swr_last, swr_peak, swr_lockout_until > t ? swr_lockout_until - t : 0);
     json_str(f, last_refusal);
     fprintf(f, ",\"last_refusal_age_s\":%.0f,\"counters\":{\"cat_in\":%lu,\"cat_out\":%lu,\"audio_out\":%lu,"
-            "\"tx_audio\":%lu,\"tx_dropped\":%lu,\"blocked\":%lu,\"scope_out\":%lu,\"swr_trips\":%lu,\"stuck\":%lu}}\n",
+            "\"tx_audio\":%lu,\"tx_dropped\":%lu,\"blocked\":%lu,\"scope_out\":%lu,\"swr_trips\":%lu,\"stuck\":%lu,"
+            "\"scope_skips\":%lu,\"scope_resyncs\":%lu}}\n",
             last_refusal_t > 0 ? t - last_refusal_t : -1, st.cat_in, st.cat_out, st.audio_out, st.tx_audio,
-            st.tx_dropped, st.blocked, st.scope_out, st.swr_trips, st.stuck);
+            st.tx_dropped, st.blocked, st.scope_out, st.swr_trips, st.stuck, st.scope_skips, st.scope_resyncs);
     fseek(f, -2, SEEK_CUR);                          /* reopen the object */
     fprintf(f, ",\"freq\":%ld,\"mode\":\"%c\",\"listen_port\":%d,\"listeners\":%d,\"idle_off_min\":%g,"
             "\"switched_on_here\":%s,\"idle_off_s\":%.0f",
@@ -2793,8 +2807,9 @@ int main(int argc, char **argv) {
         if (client_on && t - last_rx > (tx_busy() ? opt.idle_timeout_tx : opt.idle_timeout)) end_session("client silent");
         if (client_on && t - last_stats > 30) {
             last_stats = t;
-            LOG("stats cat_in=%lu cat_out=%lu audio_out=%lu tx_audio=%lu tx_dropped=%lu blocked=%lu scope_out=%lu swr_trips=%lu",
-                st.cat_in, st.cat_out, st.audio_out, st.tx_audio, st.tx_dropped, st.blocked, st.scope_out, st.swr_trips);
+            LOG("stats cat_in=%lu cat_out=%lu audio_out=%lu tx_audio=%lu tx_dropped=%lu blocked=%lu scope_out=%lu swr_trips=%lu "
+                "scope_skips=%lu scope_resyncs=%lu", st.cat_in, st.cat_out, st.audio_out, st.tx_audio, st.tx_dropped,
+                st.blocked, st.scope_out, st.swr_trips, st.scope_skips, st.scope_resyncs);
         }
     }
     LOG("stopping: receive (TX0;)");
