@@ -104,8 +104,13 @@ Checked against the simulated radio: `TX1;` and `KY` go out only after `AC001;` 
 done when the radio's tune digit drops, high SWR reported; unkey stops it; a tune that hangs gets `TX0;`
 after 30 s and the watchdog switches the radio off.
 
-Only one client at a time, like the real unit: a second login from the same address takes the session
-over. Close POTACAT before measuring with the test client.
+A refused key, CW or tune command from the client (`TX1;`, `KY…`, `AC003;`, or a `PC` above a cap while
+transmitting) gets `?;`, the radio's own answer to a command it cannot carry out, once even when the client
+sends the command twice. The reason is in the log and the status file only (`last_refusal`); refusals of the
+web page's tune and of the beacon go nowhere else.
+
+Only one client at a time, like the real unit: any login with valid credentials takes the session over,
+from any address; the old client gets no more answers. Close POTACAT before measuring with the test client.
 
 ## Band plans
 

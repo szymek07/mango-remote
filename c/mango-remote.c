@@ -765,6 +765,7 @@ static long tx_lo, tx_hi;               /* what the current transmission occupie
 static double cap_poll_t;
 
 static char pending_key[64];            /* a key command waiting for the pre-key reads */
+static int pending_client;              /* ... and it came from the client's CAT (not the page or the beacon) */
 /* What the radio said in reply to the pre-key reads (AC; FA; FB; ST; FT; MD0; PC;). */
 enum { H_AC = 1, H_FA = 2, H_FB = 4, H_ST = 8, H_FT = 16, H_MD = 32, H_PC = 64, H_KS = 128, H_ALL = 255 };
 static struct { char ac[8]; long fa, fb; char st, ft, md; int pc, ks; unsigned have; } kc;
@@ -901,6 +902,22 @@ static void unkey(const char *why) {
     expect_rx_from(now() + 1.0);
 }
 
+/* A CAT reply to the client: numbered, and twice with the same number, as the unit sends it. */
+static void cat_to_client(const char *r) {
+    uint8_t body[4 + 256] = { 0 };
+    size_t n = strlen(r); if (n > 256) n = 256;
+    body[0] = ++cat_seq;
+    memcpy(body + 4, r, n);
+    send_to(P_CAT, M_DATA | M_ACK, body, 4 + n, -1, 0);
+    send_to(P_CAT, M_DATA | M_ACK, body, 4 + n, -1, 0);
+    st.cat_out++;
+}
+
+/* A refused CAT command from the client gets "?;", the radio's own answer to a
+ * command it cannot carry out: so the client learns at once that nothing went
+ * out. The reason stays in the log and the status file. */
+static void refuse_to_client(void) { if (client_on) cat_to_client("?;"); }
+
 static void note_refusal(const char *fmt, ...) {
     va_list ap; va_start(ap, fmt);
     vsnprintf(last_refusal, sizeof last_refusal, fmt, ap);
@@ -912,6 +929,7 @@ static void note_refusal(const char *fmt, ...) {
 /* Hold back a key command until the pre-key reads are answered (see key_decide). */
 static void prekey_start(const char *cmd) {
     snprintf(pending_key, sizeof pending_key, "%s", cmd);
+    pending_client = 0;                 /* on_cat_cmd sets it for the client's own commands */
     pending_deadline = now() + 0.8;
     memset(&kc, 0, sizeof kc);
     own_query("AC;"); own_query("FA;"); own_query("FB;"); own_query("ST;");
@@ -920,13 +938,14 @@ static void prekey_start(const char *cmd) {
 
 static void note_power_on(const char *who);
 static void on_cat_cmd(const char *cmd) {
-    if (!opt.allow_tx && is_blocked_rx(cmd)) { st.blocked++; note_refusal("CAT blocked (receive only): %s", cmd); return; }
+    if (!opt.allow_tx && is_blocked_rx(cmd)) { st.blocked++; note_refusal("CAT blocked (receive only): %s", cmd); refuse_to_client(); return; }
     if (starts(cmd, "PS1")) note_power_on("the client");
     if (is_key(cmd) || is_cw(cmd) || is_tune(cmd)) {   /* CW and the tuner transmit too: same checks */
         if (delayed_unkey[0]) flush_delayed_unkey();    /* finish the previous unkey first */
         if (pending_key[0]) return;                     /* one key at a time */
-        if (tune_at > 0) { note_refusal("CAT %s refused: the tuner is still tuning", cmd); return; }
+        if (tune_at > 0) { note_refusal("CAT %s refused: the tuner is still tuning", cmd); refuse_to_client(); return; }
         prekey_start(cmd);
+        pending_client = 1;
         return;
     }
     if (is_unkey(cmd)) {
@@ -946,7 +965,7 @@ static void on_cat_cmd(const char *cmd) {
     }
     if (starts(cmd, "PC") && isdigit((unsigned char)cmd[2]) && tx_hi > 0 && (keyed_at > 0 || tune_at > 0 || now() < cw_watch_until)) {
         const char *why = cap_problem(tx_lo, tx_hi, atoi(cmd + 2));
-        if (why) { st.blocked++; note_refusal("CAT %s refused while transmitting: %s", cmd, why); return; }
+        if (why) { st.blocked++; note_refusal("CAT %s refused while transmitting: %s", cmd, why); refuse_to_client(); return; }
     }
     if (starts(cmd, "BI") && strlen(cmd) > 3) bi_forced_off = 0;   /* the client manages BK-IN itself */
     if (starts(cmd, "KM") && strlen(cmd) > 4 && cmd[2] >= '1' && cmd[2] <= '5') {
@@ -1071,6 +1090,7 @@ static void key_decide(void) {
         note_refusal("%s %s refused: %s", beacon ? "WSPR beacon:" : tune ? "ATU tune" : "CAT", beacon ? "transmission" : pending_key, why);
         if (beacon) wspr_end("refused", 0);
         if (tune) snprintf(tune_last, sizeof tune_last, "refused: %s", why);
+        if (pending_client) refuse_to_client();
     } else if (tune) {
         swr_high = 0; swr_peak = 0; stuck_from = 0; delayed_unkey[0] = 0;
         tune_at = now(); tune_poll_t = tune_at; tune_seen = 0; tune_swr = 0; tune_turn = 0; tune_trace[0] = 0;
@@ -1277,13 +1297,7 @@ static void on_radio_reply(const char *r) {
     }
     if (!strncmp(r, "PS", 2) && strlen(r) == 4) { ps_state = r[2]; ps_answer_t = now(); }
     if (own_reply(r)) return;                       /* answer to the server's own query */
-    uint8_t body[4 + 256] = { 0 };
-    size_t n = strlen(r); if (n > 256) n = 256;
-    body[0] = ++cat_seq;
-    memcpy(body + 4, r, n);
-    send_to(P_CAT, M_DATA | M_ACK, body, 4 + n, -1, 0);
-    send_to(P_CAT, M_DATA | M_ACK, body, 4 + n, -1, 0);   /* the unit sends every reply twice, same number */
-    st.cat_out++;
+    cat_to_client(r);
 }
 
 /* A binary reply is complete: to the client unchanged and in one packet (10.7 kB
@@ -1563,6 +1577,7 @@ static void wspr_tick(double t) {
         if (w < wspr_slot + 0.6) break;
         if (pending_key[0]) { wspr_end("another key command is pending", 0); break; }
         snprintf(pending_key, sizeof pending_key, "%s", WSPR_KEY);
+        pending_client = 0;
         pending_deadline = now() + 0.8;
         memset(&kc, 0, sizeof kc);
         own_query("AC;"); own_query("FA;"); own_query("FB;"); own_query("ST;");
@@ -2733,6 +2748,7 @@ int main(int argc, char **argv) {
             st.blocked++;
             note_refusal("CAT %s refused: the radio did not answer all pre-key reads (have %#x of %#x)", pending_key, kc.have, H_ALL);
             if (is_tune(pending_key)) snprintf(tune_last, sizeof tune_last, "refused: the radio did not answer");
+            if (pending_client) refuse_to_client();
             pending_key[0] = 0;
         }
         if (delayed_unkey[0] && t >= delayed_unkey_at) flush_delayed_unkey();
