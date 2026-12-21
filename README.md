@@ -353,6 +353,36 @@ Ctrl+C.
 - The unit's setup console: telnet TCP 2023, factory IP 192.168.49.1; commands `adduser NAME PASS`
   (password ≥ 10 characters), `setaddr IP MASK GW`, `getrmtport`, `reboot`.
 
+# This fork: taking over changes from the original
+
+This copy lives on GitHub (`origin`, git@github.com:szymek07/mango-remote.git); the original is
+`https://git.syslinx.org/phil/mango-remote.git`, kept as the remote `upstream` with pushing switched off.
+Set up once in a fresh clone of the fork:
+
+```sh
+git remote add upstream https://git.syslinx.org/phil/mango-remote.git
+git remote set-url --push upstream no_push   # nothing goes to the original by mistake
+git remote -v                                # origin = GitHub, upstream = syslinx (push: no_push)
+```
+
+Taking over the original's new commits, now and then:
+
+```sh
+git status                    # commit or stash your own work first
+git fetch upstream
+git log --oneline main..upstream/main   # what is new there
+git merge upstream/main       # a merge commit when both sides have new commits
+git push                      # to the fork on GitHub
+```
+
+When both changed the same lines, `git merge` stops with a conflict: `git status` lists the files, fix the
+parts between `<<<<<<<` and `>>>>>>>`, then `git add <file>` and `git commit`. `git merge --abort` goes back
+to the state before the merge. Merge rather than rebase: the fork's history is already published (see
+AGENTS.md), and a merge keeps every commit of both sides as it is.
+
+Afterwards rebuild and deploy (see "Build, deploy, test"): a merge changes the source only, the router runs
+what was last deployed.
+
 # License
 
 GPL-3.0-or-later, see `LICENSE`. No warranty and no liability, as set out in sections 15 and 16 of the
