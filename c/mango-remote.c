@@ -2050,6 +2050,102 @@ static struct {
 } rs = { .md = '2', .ft = '0', .pc = -1 };
 static double idle_since;               /* the radio was last in use then (idle switch-off) */
 
+/* ---- receiver controls (the Receiver card on the phone page) ---------------------
+ * The FT-710's front-panel receive controls, as in Yaesu's CAT manual (FTDX10/FT-710
+ * family; the same formats in flrig's and Hamlib's FT-710 drivers). Each has a read
+ * (query), its answer (prefix + digits) and a set format. None of them keys the radio.
+ * The server reads them only while someone has the page open ("panel" from the page,
+ * at most one query every 0.5 s), so they cost no CAT traffic otherwise. */
+enum { RX_AF, RX_RF, RX_SQL, RX_AMP, RX_ATT, RX_AGC, RX_NB, RX_NBL, RX_DNR, RX_DNRL, RX_DNF,
+       RX_NOTCH, RX_NOTCHF, RX_WIDTH, RX_SHIFT, RX_NAR, RX_N };
+static const struct { const char *name, *query, *answer, *set; int digits, lo, hi; } RXC[RX_N] = {
+    [RX_AF]     = { "af",     "AG0;",  "AG0",  "AG0%03d;",  3, 0, 255 },   /* AF gain (the radio's speaker) */
+    [RX_RF]     = { "rf",     "RG0;",  "RG0",  "RG0%03d;",  3, 0, 255 },
+    [RX_SQL]    = { "sql",    "SQ0;",  "SQ0",  "SQ0%03d;",  3, 0, 100 },
+    [RX_AMP]    = { "amp",    "PA0;",  "PA0",  "PA0%d;",    1, 0, 2 },     /* IPO, AMP 1, AMP 2 */
+    [RX_ATT]    = { "att",    "RA0;",  "RA0",  "RA0%d;",    1, 0, 3 },     /* off, 6, 12, 18 dB */
+    [RX_AGC]    = { "agc",    "GT0;",  "GT0",  "GT0%d;",    1, 0, 4 },     /* set: off, fast, mid, slow, auto; answer 4..6 = auto-fast/mid/slow */
+    [RX_NB]     = { "nb",     "NB0;",  "NB0",  "NB0%d;",    1, 0, 1 },
+    [RX_NBL]    = { "nbl",    "NL0;",  "NL0",  "NL0%03d;",  3, 0, 10 },
+    [RX_DNR]    = { "dnr",    "NR0;",  "NR0",  "NR0%d;",    1, 0, 1 },
+    [RX_DNRL]   = { "dnrl",   "RL0;",  "RL0",  "RL0%02d;",  2, 1, 15 },
+    [RX_DNF]    = { "dnf",    "BC0;",  "BC0",  "BC0%d;",    1, 0, 1 },     /* auto notch */
+    [RX_NOTCH]  = { "notch",  "BP00;", "BP00", "BP00%03d;", 3, 0, 1 },     /* manual notch on/off */
+    [RX_NOTCHF] = { "notchf", "BP01;", "BP01", "BP01%03d;", 3, 1, 320 },   /* its frequency, x 10 Hz */
+    [RX_WIDTH]  = { "width",  "SH0;",  "SH00", "SH00%02d;", 2, 0, 23 },    /* index into the width table, by mode */
+    [RX_SHIFT]  = { "shift",  "IS0;",  "IS00", NULL,        5, -1200, 1200 }, /* IF shift, Hz, IS00+0000; */
+    [RX_NAR]    = { "nar",    "NA0;",  "NA0",  "NA0%d;",    1, 0, 1 },
+};
+#define RX_STALE 10.0                   /* read again after this many seconds */
+static struct { int v[RX_N]; double t[RX_N]; unsigned have; } rx;   /* have: bit i = v[i] known */
+static int radio_on(double t);
+static int tx_busy(void);
+static double panel_seen;               /* the page last said it is open ("panel") */
+static int rx_turn;
+
+static void rx_mode_changed(void) { rx.t[RX_WIDTH] = 0; rx.t[RX_NAR] = 0; }   /* both depend on the mode */
+
+static void rx_on_reply(const char *r, size_t n, double t) {
+    for (int i = 0; i < RX_N; i++) {
+        size_t a = strlen(RXC[i].answer);
+        if (strncmp(r, RXC[i].answer, a) || n != a + (size_t)RXC[i].digits + 1) continue;
+        const char *d = r + a;
+        int v;
+        if (i == RX_SHIFT) {
+            if ((d[0] != '+' && d[0] != '-') || !isdigit((unsigned char)d[1])) return;
+            v = atoi(d + 1); if (d[0] == '-') v = -v;
+        } else {
+            for (int k = 0; k < RXC[i].digits; k++) if (!isdigit((unsigned char)d[k])) return;
+            v = atoi(d);
+        }
+        if (i == RX_AGC && v > 6) return;
+        rx.v[i] = v; rx.t[i] = t; rx.have |= 1u << i;
+        return;
+    }
+}
+
+static int panel_open(double t) { return panel_seen > 0 && t - panel_seen < 25; }
+
+/* one stale control per call, in turn; called every 0.5 s */
+static void rx_poll(double t) {
+    if (!panel_open(t) || cat_fd < 0 || tx_busy() || !radio_on(t)) return;
+    for (int k = 0; k < RX_N; k++) {
+        int i = (rx_turn + k) % RX_N;
+        if (t - rx.t[i] < RX_STALE) continue;
+        rx_turn = i + 1;
+        rx.t[i] = t - RX_STALE + 2.0;              /* asked: not again for 2 s if no answer comes */
+        own_query(RXC[i].query);
+        return;
+    }
+}
+
+/* "rx NAME VALUE" from the page. Returns a reason when refused, else NULL. */
+static const char *rx_set(const char *name, const char *val, char *cmd, size_t cmdsz) {
+    int i;
+    for (i = 0; i < RX_N; i++) if (!strcmp(name, RXC[i].name)) break;
+    if (i == RX_N) return "unknown control";
+    char *e; long v = strtol(val, &e, 10);
+    if (!*val || *e || v < RXC[i].lo || v > RXC[i].hi) return "value out of range";
+    if (i == RX_SHIFT && v % 20) return "IF shift goes in 20 Hz steps";
+    if (i == RX_WIDTH && strchr("45ABDF", rs.md)) return "AM and FM have no width setting (use narrow)";
+    if (i == RX_WIDTH && v > (rs.md == '1' || rs.md == '2' ? 23 : 18)) return "no such width in this mode";
+    if (i == RX_SHIFT) snprintf(cmd, cmdsz, "IS00%c%04ld;", v < 0 ? '-' : '+', labs(v));
+    else if (i == RX_NOTCHF) snprintf(cmd, cmdsz, "BP00001;BP01%03ld;", v);   /* a new notch frequency: notch on */
+    else snprintf(cmd, cmdsz, RXC[i].set, (int)v);
+    double back = now() - RX_STALE + 1.5;           /* read back in 1.5 s: the radio may round or refuse */
+    rx.v[i] = (int)v; rx.t[i] = back; rx.have |= 1u << i;
+    if (i == RX_NOTCHF) { rx.v[RX_NOTCH] = 1; rx.t[RX_NOTCH] = back; rx.have |= 1u << RX_NOTCH; }
+    return NULL;
+}
+
+static void rx_status(FILE *f) {
+    fputs(",\"rx\":{", f);
+    for (int i = 0; i < RX_N; i++)
+        if (rx.have & (1u << i)) fprintf(f, "%s\"%s\":%d", i ? "," : "", RXC[i].name, rx.v[i]);
+        else fprintf(f, "%s\"%s\":null", i ? "," : "", RXC[i].name);
+    fputs("}", f);
+}
+
 static void rs_on_reply(const char *r) {
     size_t n = strlen(r);
     double t = now();
@@ -2058,9 +2154,10 @@ static void rs_on_reply(const char *r) {
         if (rs.fa && v != rs.fa) idle_since = t;         /* someone tunes (the front panel, too) */
         rs.fa = v; rs.t_fa = t;
     } else if (!strncmp(r, "FB", 2) && n >= 11 && isdigit((unsigned char)r[2])) { rs.fb = atol(r + 2); rs.t_fb = t; }
-    else if (!strncmp(r, "MD0", 3) && n == 5) { rs.md = r[3]; rs.t_md = t; }
+    else if (!strncmp(r, "MD0", 3) && n == 5) { if (r[3] != rs.md) rx_mode_changed(); rs.md = r[3]; rs.t_md = t; }
     else if (!strncmp(r, "FT", 2) && n == 4 && (r[2] == '0' || r[2] == '1')) { rs.ft = r[2]; rs.t_ft = t; }
     else if (!strncmp(r, "PC", 2) && n >= 5 && isdigit((unsigned char)r[2])) { rs.pc = atoi(r + 2); rs.t_pc = t; }
+    else rx_on_reply(r, n, t);
 }
 
 static int radio_on(double t) {
@@ -2571,6 +2668,7 @@ static void write_status(double t, double started) {
     fprintf(f, ",\"freq\":%ld,\"mode\":\"%c\",\"pc_w\":%d,\"split\":%s,\"rigctld_port\":%d,\"rigctld_from\":",
             rs.fa, rs.md, rs.pc, rs.ft == '1' ? "true" : "false", rig_lfd >= 0 ? rig_port : 0);
     json_str(f, rig_active(t) ? rig_ip : "");
+    rx_status(f);
     fprintf(f, ",\"listen_port\":%d,\"listeners\":%d,\"idle_off_min\":%g,"
             "\"switched_on_here\":%s,\"idle_off_s\":%.0f",
             lis_lfd >= 0 ? opt.listen_port : 0, nlisten, opt.idle_off,
@@ -2676,6 +2774,19 @@ static void on_ctl_readable(void) {
                 cat_write(b);
                 rs.pc = (int)w; rs.t_pc = now(); idle_since = now();
             }
+        } else if (!strcmp(line, "panel")) {
+            panel_seen = now();                     /* the page is open: keep the Receiver card fresh */
+        } else if (!strncmp(line, "rx ", 3)) {
+            /* the Receiver card: AF/RF gain, squelch, AMP, ATT, AGC, NB, DNR, DNF, notch,
+             * width, IF shift, narrow. None keys the radio; not while anything transmits. */
+            char name[12] = "", val[12] = "", cmd[32];
+            const char *why = NULL;
+            if (sscanf(line + 3, "%11s %11s", name, val) != 2) why = "rx NAME VALUE";
+            else if (tx_busy()) why = "refused while transmitting";
+            else if (cat_fd < 0 || !radio_on(now())) why = "refused, the radio is off";
+            else why = rx_set(name, val, cmd, sizeof cmd);
+            if (why) note_refusal("control: %s: %s", line, why);
+            else { LOG("control: %s (%s)", line, cmd); cat_write(cmd); panel_seen = idle_since = now(); }
         } else if (!strcmp(line, "atu tune")) {
             /* the tuner on the dial frequency: AC003; on the FT-710 (it answers ?; to
              * AC002;), AC002; on the others, as Yaesu's software does */
@@ -3044,7 +3155,7 @@ int main(int argc, char **argv) {
         if (t - last_status >= 1.0) { last_status = t; config_check(); idle_tick(t); lis_tick(t); baud_tick(t); rig_tick(t); write_status(t, started); }
         /* frequency, mode and power for the page and the rigctld port, and so that
          * front-panel tuning counts as use (idle switch-off) */
-        if (t - bg_poll_t >= 0.5) { bg_poll_t = t; rs_poll(t); }
+        if (t - bg_poll_t >= 0.5) { bg_poll_t = t; rs_poll(t); rx_poll(t); }
         if (client_on && !client_mac[0] && t - client_mac_try >= 1.0 && t - session_start < 20) client_identify();
         if (!client_on && cat_fd >= 0 && keyed_at <= 0 && !pending_key[0] && wspr_state == W_IDLE &&
             !delayed_unkey[0] && t - ps_query_t >= 3.0) { ps_query_t = t; own_query("PS;"); }

@@ -9,7 +9,11 @@ rear KEY jack: "key" = keeps transmitting until PS0;, "bi" = BI0; ends it,
 "nopo" = stays in TX state without output power. AC003; tunes for tune.txt seconds
 (default 2; "hang" = until PS0;, "swr" = 2 s and no match) and reports it in RI0;
 like the FT-710; AC002; gets "?;" as on the FT-710. radio.raw gets every byte received.
+The receive controls (AG0, RG0, SQ0, PA0, RA0, GT0, NB0, NL0, NR0, RL0, BC0, BP00, BP01, SH0, IS0,
+NA0) answer from rx.json next to the log and their set commands change it; GT0 answers 4 (AUTO) as
+5 (AUTO-MID), as the radio reports the AGC speed it chose.
 """
+import json
 import os, sys, time, tty
 fd = os.open(sys.argv[1], os.O_RDWR | os.O_NOCTTY)
 tty.setraw(fd)
@@ -37,6 +41,49 @@ def tuning():
         state['tune_end'] = 0.0
         tuner = 'AC001;'
     return state['tune_end'] > 0
+
+
+# receive controls: query -> (answer prefix, digits); the set command is prefix + digits
+RX = {'AG0;': ('AG0', 3), 'RG0;': ('RG0', 3), 'SQ0;': ('SQ0', 3), 'PA0;': ('PA0', 1), 'RA0;': ('RA0', 1),
+      'GT0;': ('GT0', 1), 'NB0;': ('NB0', 1), 'NL0;': ('NL0', 3), 'NR0;': ('NR0', 1), 'RL0;': ('RL0', 2),
+      'BC0;': ('BC0', 1), 'BP00;': ('BP00', 3), 'BP01;': ('BP01', 3), 'SH0;': ('SH00', 2), 'NA0;': ('NA0', 1)}
+RX_DEFAULT = {'AG0': '100', 'RG0': '255', 'SQ0': '000', 'PA0': '1', 'RA0': '0', 'GT0': '2', 'NB0': '0',
+              'NL0': '005', 'NR0': '0', 'RL0': '08', 'BC0': '0', 'BP00': '000', 'BP01': '150', 'SH00': '00',
+              'NA0': '0', 'IS00': '+0000'}
+
+
+def rx_get(prefix):
+    try:
+        d = json.load(open(os.path.join(here, 'rx.json')))
+    except (OSError, ValueError):
+        d = {}
+    return d.get(prefix, RX_DEFAULT[prefix])
+
+
+def rx_put(prefix, v):
+    try:
+        d = json.load(open(os.path.join(here, 'rx.json')))
+    except (OSError, ValueError):
+        d = {}
+    d[prefix] = v
+    json.dump(d, open(os.path.join(here, 'rx.json'), 'w'))
+
+
+def rx_command(c):
+    """Answer or apply a receive control command; None if it is none of them."""
+    if c in RX:
+        p, _ = RX[c]
+        return p + rx_get(p) + ';'
+    if c == 'IS0;':
+        return 'IS00' + rx_get('IS00') + ';'
+    if c.startswith('IS00') and len(c) == 10 and c[4] in '+-':
+        rx_put('IS00', c[4:9]); return ''
+    for p, n in RX.values():
+        if c.startswith(p) and len(c) == len(p) + n + 1 and c[len(p):-1].isdigit():
+            v = c[len(p):-1]
+            if p == 'GT0' and v == '4': v = '5'
+            rx_put(p, v); return ''
+    return None
 
 
 def tx_now():
@@ -68,8 +115,9 @@ while True:
         c, buf = buf.split(b';', 1)
         c = c.decode('latin-1') + ';'      # binary parameters (SP..., E8) are not UTF-8
         log.write(f'{time.time() - t0:7.3f} {c}\n')
-        r = None
-        if c == 'AC;': r = 'AC002;' if tuning() else tuner
+        r = rx_command(c)
+        if r is not None: pass
+        elif c == 'AC;': r = 'AC002;' if tuning() else tuner
         elif c == 'AC002;': r = '?;'
         elif c == 'AC003;':
             how = val('tune.txt', '2')

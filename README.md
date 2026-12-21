@@ -2,8 +2,9 @@
 
 > **This is a fork.** The original is [mango-remote by phil](https://git.syslinx.org/phil/mango-remote);
 > this copy ([github.com/szymek07/mango-remote](https://github.com/szymek07/mango-remote)) was forked from
-> it and changed: a rigctld port for logging programs such as WaveLogGate, Mode and Power cards on the
-> phone page, and releases built by GitHub Actions with an installer that runs on the router (one
+> it and changed: a rigctld port for logging programs such as WaveLogGate, Mode, Power and Receiver
+> cards on the phone page (the radio's receive controls: AF and RF gain, preamp, attenuator, AGC, NB, DNR,
+> DNF, notch, width, IF shift, squelch), and releases built by GitHub Actions with an installer that runs on the router (one
 > command, no build on your computer: [INSTALL.md](INSTALL.md)). The original's changes are merged in
 > now and then (see "This fork" at the end). Questions about this fork's changes belong here, not to the
 > original's author.
@@ -35,6 +36,8 @@ Because the router is an ordinary Linux machine, it can do more than the box it 
   client; mode and power buttons that light up the radio's setting.
 - A rigctld port for logging programs (WaveLogGate and others): frequency, mode and power whoever holds the
   one SCU-LAN10 session, never transmitting.
+- The radio's receive controls on the phone page: AF and RF gain, preamp (IPO, AMP 1, AMP 2), attenuator,
+  AGC, noise blanker, DNR, DNF, manual notch, width, IF shift, narrow, squelch, the current settings lit.
 - Switching the radio off when nobody has used it for a set time, if it was switched on remotely.
 - Open source code that can be read, changed and extended.
 
@@ -111,7 +114,8 @@ On the Mango: `/usr/share/mango-remote/mango-remote`, service `/etc/init.d/mango
 `AC002;` on the others; band plan and power checked as for a carrier there, the tuner may be off; the end
 read from `RI0;` on the FT-710, `TX;` on the others, the SWR (`RM6;`) at the end shown; no SWR guard while it tunes, the stuck-TX watchdog
 after; stopped after 30 s), `tune HZ`, `mode LSB|USB|CW-U|CW-L|AM|FM|DATA-U|DATA-L|RTTY-L|RTTY-U`, `power W` (5–100 W, `PC`; the
-three refused while transmitting), `wspr next`, `wspr send N K [HZ,HZ...]` (N transmissions, one in every K-th slot, on these dial frequencies in turn from the first) and `wspr cancel` – the web page cannot send arbitrary CAT. Packages: `kmod-usb-audio kmod-usb-serial-cp210x alsa-utils`.
+three refused while transmitting), `rx NAME VALUE` (the receive controls, see "Receiver card"; refused while
+transmitting), `panel` (the page is open: read the receive controls), `wspr next`, `wspr send N K [HZ,HZ...]` (N transmissions, one in every K-th slot, on these dial frequencies in turn from the first) and `wspr cancel` – the web page cannot send arbitrary CAT. Packages: `kmod-usb-audio kmod-usb-serial-cp210x alsa-utils`.
 
 Checked against the simulated radio: `TX1;` and `KY` go out only after `AC001;` and are refused on
 `AC000;` or without an answer; `TX0;` after 2 s of client silence; commands queued behind a held-back
@@ -262,6 +266,41 @@ the radio or by a client; a power the buttons do not have is named ("Set at the 
 buttons are disabled then and with the radio off. With a power cap on the current frequency the buttons
 above it are dashed and the page asks before setting one: setting the power is allowed, keying above the
 cap is not.
+
+## Receiver card on the phone page
+
+Below Mode and Power, the Radio tab has the radio's receive controls, the current setting lit or on the
+slider: AF gain (the radio's speaker, not the audio on the network), RF gain, preamp (IPO, AMP 1, AMP 2),
+attenuator (off, 6, 12, 18 dB), AGC (off, fast, mid, slow, auto; the speed auto chose is named), NB, DNR,
+DNF, manual notch and narrow (on and off; NB level, DNR level and the notch frequency appear while they are
+on), width (the radio's table for SSB, or for CW, RTTY and data; none in AM and FM), IF shift (20 Hz steps,
+"0" centres it) and squelch.
+
+A tap or a moved slider writes `rx NAME VALUE` to the control file:
+
+| NAME | VALUE | CAT |
+|---|---|---|
+| `af`, `rf` | 0–255 | `AG0`, `RG0` |
+| `sql` | 0–100 | `SQ0` |
+| `amp` | 0 IPO, 1 AMP 1, 2 AMP 2 | `PA0` |
+| `att` | 0 off, 1 6 dB, 2 12 dB, 3 18 dB | `RA0` |
+| `agc` | 0 off, 1 fast, 2 mid, 3 slow, 4 auto (read back 4–6: auto-fast, -mid, -slow) | `GT0` |
+| `nb`, `dnr`, `dnf`, `notch`, `nar` | 0 off, 1 on | `NB0`, `NR0`, `BC0`, `BP00`, `NA0` |
+| `nbl` | 0–10 | `NL0` |
+| `dnrl` | 1–15 | `RL0` |
+| `notchf` | 1–320 (× 10 Hz; switches the notch on) | `BP01` |
+| `width` | 0 (default) –23 in SSB, –18 otherwise; not in AM and FM | `SH00` |
+| `shift` | −1200 to 1200 Hz in 20 Hz steps | `IS00` |
+
+Formats from Yaesu's CAT manual (FTDX10 and FT-710 share them; flrig's and Hamlib's FT-710 drivers use
+the same). None of them keys the radio. They are refused while anything transmits and with the radio
+off, and out-of-range values are refused and logged. The server reads the controls from the radio only
+while someone has the page open: the page writes `panel` at most every 10 s while the Radio tab is
+visible, and for 25 s after that the server asks one control every 0.5 s whose value is older than 10 s
+(all of them within about 8 s; a change at the radio shows up within about 10 s). The answers are consumed
+like the server's other own queries: a connected client never sees them. Without the page there is no
+extra CAT traffic. Status: `rx` with each value, `null` until read. The page sends its commands one after
+another, 0.4 s apart: the control file is replaced on every write.
 
 ## Logging programs (rigctld port)
 
