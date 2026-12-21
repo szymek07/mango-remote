@@ -3,9 +3,14 @@
 This turns a small OpenWrt router into a stand-in for Yaesu's SCU-LAN10: the FT-710 plugs into the
 router's USB port, and SCU-LAN10 clients (POTACAT and others) reach the radio over the network.
 
-**Where each step runs:** OpenWrt has no compiler. Only the package install (step 1.3) runs on the
-router's command line. You build mango-remote on a Linux or macOS computer (on Windows: in WSL, see
-below), and `deploy.sh` copies it to the router over SSH (steps 3 to 5).
+**Two ways to install:**
+
+- **From a release, on the router** (step 3): one command on the router's command line downloads the
+  program built by GitHub Actions, installs what it needs and starts it. No compiler, no build on your
+  computer. For the Mango and other MT7628 routers (MIPS, little endian).
+- **From source** (steps 4 to 6): you build mango-remote on a Linux or macOS computer (on Windows: in WSL),
+  and `deploy.sh` copies it to the router over SSH. For changes of your own, and for routers with other
+  CPUs. OpenWrt has no compiler, so the build cannot run on the router.
 
 Use at your own risk: the software keys a transmitter and comes without warranty or liability (see the
 [README](README.md) and `LICENSE`). Test with a dummy load or at low power first.
@@ -14,15 +19,17 @@ Use at your own risk: the software keys a transmitter and comes without warranty
 
 - **A router with OpenWrt and a USB port.** Tested on a GL.iNet GL-MT300N-V2 "Mango" (MT7628, 128 MB RAM,
   16 MB flash) with OpenWrt 25.12. Other MT7628 routers should work as they are. For other CPUs (a
-  Raspberry Pi, for example) see "Other routers" in step 3; these are untested.
+  Raspberry Pi, for example) see "Other routers" in step 4; these are untested.
 - **An FT-710** with its USB cable (type B to type A) to the router.
 - **A ferrite ring on the USB cable** if you transmit with high power. Without one, the USB link can drop
   through RF.
-- **A Linux or macOS computer for the build** with `git`, `make`, `ssh` and `tar`, and
+- **For the release install:** an SSH client to reach the router's command line (`ssh root@ROUTER`;
+  Windows 10 and 11 have one in PowerShell) and internet on the router.
+- **Only to build from source:** a Linux or macOS computer with `git`, `make`, `ssh` and `tar`, and
   [Zig](https://ziglang.org/download/) 0.17 or newer as the C cross compiler (download and unpack it,
   or `brew install zig` on macOS). Zig is not needed on the router. On Windows, use WSL (next section).
 
-### Windows: build in WSL
+### Windows: build in WSL (only to build from source)
 
 The build and `deploy.sh` need a Linux shell. On Windows 10 or 11, WSL provides one (untested so far;
 please report what you find):
@@ -46,7 +53,7 @@ without further setup.
    Set a root password and connect the router to your LAN, by cable or as a WiFi client.
 2. Give it a fixed address (a static lease on your main router, or a static IP), so that clients always
    find it.
-3. Install the packages:
+3. Install the packages (the release install in step 3 does this itself; needed for the source install):
 
    ```sh
    # OpenWrt 25.12 and newer (apk)
@@ -59,8 +66,8 @@ without further setup.
    the first three packages.
 4. Make sure the clock is right: System → System → Time synchronization (NTP client on, your time zone).
    The WSPR beacon skips its slots without a recent NTP sync.
-5. Set up an SSH key for root (System → Administration → SSH-Keys), so that the deploy script can
-   log in without a password prompt for every step.
+5. Only for the source install: set up an SSH key for root (System → Administration → SSH-Keys), so
+   that the deploy script can log in without a password prompt for every step.
 
 ## 2. Set up the radio
 
@@ -82,10 +89,55 @@ ssh root@ROUTER 'ls /dev/ttyUSB*; cat /proc/asound/cards'
 # /dev/ttyUSB0 /dev/ttyUSB1, and a C-Media "USB Audio Device"
 ```
 
-## 3. Build (on your computer)
+## 3. Install from a release (on the router)
+
+Log in to the router and run the installer as root:
 
 ```sh
-git clone https://git.syslinx.org/phil/mango-remote.git && cd mango-remote
+ssh root@ROUTER
+wget -qO- https://github.com/szymek07/mango-remote/releases/latest/download/install.sh | sh
+```
+
+It does, in this order:
+
+1. checks that the router is OpenWrt on a MIPS little endian CPU (MT7628, such as the Mango) and that no
+   client is connected (a client's operator may be transmitting; `FORCE=1` overrides, check first that the
+   radio is not keyed);
+2. downloads `mango-remote-openwrt-mipsel.tar.gz` of the newest release and checks it against
+   `SHA256SUMS`;
+3. installs the OpenWrt packages `kmod-usb-audio kmod-usb-serial-cp210x alsa-utils luci rpcd-mod-file`
+   (`apk` on OpenWrt 25.12 and newer, `opkg` before);
+4. installs the server, the MQTT bridge, the init script, the phone page and the LuCI entry, and a default
+   `/etc/config/mango-remote` only if there is none (transmitting off);
+5. on a first install asks for the **credentials for the clients** (user name, then a password of 10 to 32
+   characters, twice, not shown) and stores them in `/etc/mango-remote/credentials` (mode 600);
+6. adds every file to `/etc/sysupgrade.conf`, so that they survive a firmware upgrade, enables the
+   service and starts it, and names the address of the radio page.
+
+Variants:
+
+```sh
+# a given release instead of the newest
+wget -qO- https://github.com/szymek07/mango-remote/releases/latest/download/install.sh | MR_VERSION=v0.1.0 sh
+# credentials without the question (they end up in the shell history)
+wget -qO- .../install.sh | MR_USER=k1abc MR_PASSWORD='a long password' sh
+# no internet on the router: download mango-remote-openwrt-mipsel.tar.gz, install.sh and SHA256SUMS
+# from the release page on your computer, then
+scp -O mango-remote-openwrt-mipsel.tar.gz install.sh SHA256SUMS root@ROUTER:/tmp/
+ssh root@ROUTER 'sh /tmp/install.sh /tmp/mango-remote-openwrt-mipsel.tar.gz'
+```
+
+Without a terminal (for example `ssh root@ROUTER 'wget ... | sh'` without `-t`), the installer cannot ask
+for the credentials: it installs everything, does not start the service and says how to create the file.
+`wget` needs HTTPS support, which OpenWrt 25.12 has by default; on older images:
+`opkg install ca-bundle libustream-mbedtls`.
+
+Then continue with step 7. To update later, run the same command again: settings and credentials stay.
+
+## 4. Build (on your computer, only for the source install)
+
+```sh
+git clone https://github.com/szymek07/mango-remote.git && cd mango-remote
 make -C c                      # or: make -C c ZIG=/path/to/zig
 ```
 
@@ -103,7 +155,7 @@ make -C c MIPS="-target aarch64-linux-musl -static -s" mango-remote-mipsel mango
 Run `uname -m` on the router if you are unsure: `aarch64` is 64-bit ARM, `armv7l` is
 `-target arm-linux-musleabihf`, `x86_64` is `-target x86_64-linux-musl`.
 
-## 4. Credentials for the clients (from your computer)
+## 5. Credentials for the clients (from your computer, source install)
 
 Clients log in with a user name and password, as on the real SCU-LAN10. Choose a password of 10 or
 more characters (the real unit's rule) and store it on the router:
@@ -115,7 +167,7 @@ ssh root@ROUTER 'mkdir -p /etc/mango-remote && umask 077 && cat > /etc/mango-rem
 
 Line 1 is the user, line 2 the password. The file stays on the router (mode 600) and survives upgrades.
 
-## 5. Install (from your computer)
+## 6. Install (from your computer, source install)
 
 ```sh
 ./openwrt/deploy.sh ROUTER     # ROUTER: the router's IP address or host name
@@ -133,12 +185,12 @@ ssh root@ROUTER 'logread -e mango-remote | tail'
 # ... radio serial ports open ... sending TX0; to be safe
 ```
 
-## 6. First start
+## 7. First start
 
 1. Open the radio page at `http://ROUTER/mango-remote/` (LuCI → Services → Radio remote links to it) and log in
    with the router's root password. The page should show "Radio link: CAT and audio ok" (or "Radio off").
 2. Connect a client: in POTACAT, choose the Yaesu SCU-LAN10 connection with the router's address, port
-   50000, and the credentials from step 4. Only one client at a time, as on the real unit.
+   50000, and the credentials from step 3 or 5. Only one client at a time, as on the real unit.
 3. **Transmitting is off by default.** Receive works at once. To allow transmitting, tick "Transmitting
    allowed" on the page (UCI `allow_tx`). Then every key-down still passes these checks:
    - the tuner is on (`AC001;`);
@@ -164,11 +216,20 @@ ssh root@ROUTER 'logread -e mango-remote | tail'
 
 ## Update
 
+From a release, on the router:
+
+```sh
+wget -qO- https://github.com/szymek07/mango-remote/releases/latest/download/install.sh | sh
+```
+
+From source, on your computer:
+
 ```sh
 git pull && make -C c && ./openwrt/deploy.sh ROUTER
 ```
 
-Your settings in `/etc/config/mango-remote` and the credentials stay as they are.
+Your settings in `/etc/config/mango-remote` and the credentials stay as they are. `cat
+/usr/share/mango-remote/VERSION` on the router names the installed release (none after `deploy.sh`).
 
 ## Uninstall
 
@@ -184,6 +245,9 @@ ssh root@ROUTER '/etc/init.d/mango-remote disable; /etc/init.d/mango-remote stop
 
 | Symptom | Cause / fix |
 |---|---|
+| Installer: "download failed" | no internet or no HTTPS support on the router (see step 3), or the release does not exist (`MR_VERSION`) |
+| Installer: "built for MIPS little endian routers" | another CPU: install from source (step 4, "Other routers") |
+| Installer: "NOT started: no credentials yet" | it ran without a terminal: create the credentials file as it says, then `/etc/init.d/mango-remote restart` |
 | Client gets no answer at login | wrong user or password (the protocol does not reject, it stays silent). A login while another client is connected takes over its session |
 | "Audio missing" while the radio is on | the C-Media codec is not there: check the cable, then `cat /proc/asound/cards` |
 | Crackling transmit audio | the init script unbinds EHCI so the radio runs over OHCI; check `logread` for errors at that step |

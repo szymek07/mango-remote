@@ -1,5 +1,13 @@
 # mango-remote: an open SCU-LAN10 replacement
 
+> **This is a fork.** The original is [mango-remote by phil](https://git.syslinx.org/phil/mango-remote);
+> this copy ([github.com/szymek07/mango-remote](https://github.com/szymek07/mango-remote)) was forked from
+> it and changed: a rigctld port for logging programs such as WaveLogGate, Mode and Power cards on the
+> phone page, and releases built by GitHub Actions with an installer that runs on the router (one
+> command, no build on your computer: [INSTALL.md](INSTALL.md)). The original's changes are merged in
+> now and then (see "This fork" at the end). Questions about this fork's changes belong here, not to the
+> original's author.
+
 Yaesu sells the SCU-LAN10 to operate the FT-710 and similar radios over a network. It is a small box
 that sits between the radio's USB port and the LAN, and it costs several hundred euros. Inside, the job is
 modest: pass CAT commands, audio and the band scope between USB and UDP.
@@ -44,7 +52,8 @@ any warranty (see the licence). The author is not liable for damage to the radio
 other equipment, for interference, or for transmissions that break the rules where you operate. You are
 responsible as the licensed operator for everything your station sends.
 
-Installation: see [INSTALL.md](INSTALL.md).
+Installation: see [INSTALL.md](INSTALL.md); in short, on the router:
+`wget -qO- https://github.com/szymek07/mango-remote/releases/latest/download/install.sh | sh`.
 
 ![The Mango (yellow) on top of an FT-710, next to Yaesu's SCU-LAN10 it replaces](docs/ft710-mango.jpg)
 
@@ -77,6 +86,9 @@ Parts:
   radio is off, the audio codec goes; without a client the server also asks `PS;` every 3 s. It
   logs in to rpcd as root over `/ubus` (session kept 24 h in the browser) and uses the same status
   and control files as LuCI. Every setting is there (Settings tab), and the last log lines.
+- `openwrt/install.sh` – installs or updates a release on the router (packages, files, credentials,
+  service); `openwrt/package.sh` packs a build into such a release; `.github/workflows/release.yml` builds
+  and publishes one for every tag `v*`.
 - `c/test/` – a simulated radio on a pseudo terminal, to test the keying logic without RF.
 - `testclient.py` – test client for the SCU-LAN10 protocol (login, CAT, RX and TX audio), see below.
 - `netcheck.py` – before/after measurement of the network path (ping, CAT round trip, RX audio gaps).
@@ -380,8 +392,21 @@ parts between `<<<<<<<` and `>>>>>>>`, then `git add <file>` and `git commit`. `
 to the state before the merge. Merge rather than rebase: the fork's history is already published (see
 AGENTS.md), and a merge keeps every commit of both sides as it is.
 
-Afterwards rebuild and deploy (see "Build, deploy, test"): a merge changes the source only, the router runs
-what was last deployed.
+Afterwards rebuild and deploy (see "Build, deploy, test"), or make a release: a merge changes the source
+only, the router runs what was last installed.
+
+## Releases
+
+A tag `v*` makes GitHub Actions build the router programs with Zig 0.17.1 (static, mipsel), run the band
+plan test and publish a release with `mango-remote-openwrt-mipsel.tar.gz` (the files at their paths on the
+router), `install.sh` and `SHA256SUMS`:
+
+```sh
+git tag v0.1.1 && git push origin v0.1.1
+```
+
+The router installs the newest release with `wget -qO- https://github.com/szymek07/mango-remote/releases/latest/download/install.sh | sh`
+(see INSTALL.md). The repository has to be public for that: the router downloads without a login.
 
 # License
 

@@ -6,3 +6,4 @@ rbn_spots.txt
 *.pcap
 *.bak-*
 netcheck/
+dist/

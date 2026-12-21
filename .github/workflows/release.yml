@@ -1,0 +1,32 @@
+# A tag v* builds the router programs (static, mipsel, Zig), runs the plan test and publishes a
+# GitHub release with the package that openwrt/install.sh installs on the router:
+#   git tag v0.1.1 && git push origin v0.1.1
+name: release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - name: build
+        run: make -C c
+      - name: band plan test
+        run: |
+          zig cc -target x86_64-linux-musl -static -O2 -Wall -Wextra -std=c11 -o plan_test c/test/plan_test.c c/wspr.c -lpthread -lm
+          ./plan_test
+      - name: shell scripts
+        run: sh -n openwrt/install.sh && sh -n openwrt/package.sh && sh -n openwrt/mango-remote.init
+      - name: package
+        run: ./openwrt/package.sh "$GITHUB_REF_NAME"
+      - name: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --title "mango-remote $GITHUB_REF_NAME" --generate-notes
