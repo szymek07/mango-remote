@@ -8,7 +8,8 @@ and TX0; does NOT stop it. stuck.txt simulates a key held down by RF on the
 rear KEY jack: "key" = keeps transmitting until PS0;, "bi" = BI0; ends it,
 "nopo" = stays in TX state without output power. AC003; tunes for tune.txt seconds
 (default 2; "hang" = until PS0;, "swr" = 2 s and no match) and reports it in RI0;
-like the FT-710; AC002; gets "?;" as on the FT-710. radio.raw gets every byte received.
+like the FT-710; AC002; gets "?;" as on the FT-710. mic.txt "1" = the operator holds the
+mic's PTT (TX; and RI0; report transmitting, not keyed by CAT). radio.raw gets every byte received.
 The receive controls (AG0, RG0, SQ0, PA0, RA0, GT0, NB0, NL0, NR0, RL0, BC0, BP00, BP01, SH0, IS0,
 NA0, CO00-CO03, and for the Transmit card MG, PR0, PL, ML0, ML1) answer from rx.json next to the log and their set commands change it; GT0 answers 4 (AUTO) as
 5 (AUTO-MID), as the radio reports the AGC speed it chose.
@@ -106,6 +107,8 @@ def tx_now():
             return '2'
         state['ky_end'] = 0.0
         return '0'
+    if state['TX'] == '0' and val('mic.txt', '0') == '1' and state['power'] == '1':
+        return '2'                     # the operator holds the mic's PTT: not keyed by CAT
     return state['TX']
 
 

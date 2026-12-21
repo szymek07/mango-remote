@@ -244,6 +244,11 @@ controls slowly by itself (one query every 3 s, each value about once a minute; 
 once), so Home Assistant has them without the phone page open and a change at the radio's knob shows up
 within about a minute. Without the bridge there is no such polling.
 
+On air covers transmitting started at the radio as well (the mic's PTT, a foot switch): while the
+page or the bridge looks, the server reads the radio's transmit state once a second (`RI0;` on the
+FT-710, `TX;` on the others) and reports it as keyed `radio`. It is only shown: the server's guards
+(SWR, longest PTT) do not act on it, and there is no SWR reading for it.
+
 - A separate process on purpose: a broker problem cannot touch the radio server. It reads
   `/tmp/mango-remote.status` and appends to `/tmp/mango-remote.ctl`, so it can do what the phone page can and no
   more – no CAT, no keying of its own; a beacon transmission passes all the server's checks.

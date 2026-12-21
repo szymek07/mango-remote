@@ -630,6 +630,7 @@ function render() {
   } else if (st.keyed === 'ptt') tx.innerHTML = '<span class="bad">PTT ' + st.keyed_s.toFixed(0) + ' s</span>';
   else if (st.keyed === 'cw') tx.innerHTML = '<span class="bad">CW message</span>';
   else if (st.keyed === 'tune') tx.innerHTML = '<span class="bad">Tuning</span>';
+  else if (st.keyed === 'radio') tx.innerHTML = '<span class="bad">On air (radio PTT)</span>';
   else if (st.power === 'off') tx.innerHTML = '<span style="color:var(--muted)">Radio off</span>';
   else if (st.power === 'unknown') tx.innerHTML = '<span class="bad">Radio not connected</span>';
   else tx.innerHTML = '<span class="ok">Receive</span>';
@@ -637,7 +638,7 @@ function render() {
   const ts = $('topStatus'); ts.hidden = false;
   const onAir = !!st.keyed;
   ts.textContent = st.keyed === 'wspr' ? 'WSPR ' + Math.round(w.elapsed_s || 0) + '/111 s' : st.keyed === 'ptt' ? 'PTT ' + st.keyed_s.toFixed(0) + ' s'
-    : st.keyed === 'cw' ? 'CW' : st.keyed === 'tune' ? 'Tuning' : st.power === 'off' ? 'Radio off' : st.power === 'unknown' ? 'No radio' : st.client ? (st.client_prog || st.client_name || 'Client') : 'Receive';
+    : st.keyed === 'cw' ? 'CW' : st.keyed === 'tune' ? 'Tuning' : st.keyed === 'radio' ? 'On air' : st.power === 'off' ? 'Radio off' : st.power === 'unknown' ? 'No radio' : st.client ? (st.client_prog || st.client_name || 'Client') : 'Receive';
   ts.className = 'status ' + (onAir ? 'on-air' : st.power === 'off' ? 'off' : st.power === 'unknown' ? 'problem' : 'rx');
 
   let rows = '';
@@ -665,7 +666,7 @@ function render() {
   if (st.listeners > 0) rows += row('Listening', st.listeners + ' browser' + (st.listeners > 1 ? 's' : ''));
   if (st.rigctld_from) rows += row('Logging program', esc(st.rigctld_from) + ' · rigctld port ' + st.rigctld_port);
   if (st.tune_last) rows += row('Tuner', esc(st.tune_last), /^(refused|stopped)|no match/.test(st.tune_last) ? 'warn' : '');
-  if (st.keyed && st.keyed !== 'tune') rows += row('SWR', st.swr_last.toFixed(2) + ' (peak ' + st.swr_peak.toFixed(2) + ')', st.swr_last > 2 ? 'warn' : '');
+  if (st.keyed && st.keyed !== 'tune' && st.keyed !== 'radio') rows += row('SWR', st.swr_last.toFixed(2) + ' (peak ' + st.swr_peak.toFixed(2) + ')', st.swr_last > 2 ? 'warn' : '');
   if (st.last_refusal && st.last_refusal_age_s >= 0 && st.last_refusal_age_s < 900)
     rows += row('Last refusal', esc(st.last_refusal) + ' (' + mins(st.last_refusal_age_s) + ' ago)', 'warn');
   $('statusRows').innerHTML = rows;

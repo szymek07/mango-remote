@@ -2180,6 +2180,13 @@ static void rx_status(FILE *f) {
     }
 }
 
+/* The radio's own transmit state (the mic's PTT, the front panel, a foot switch): read
+ * while the page or Home Assistant looks (rs_poll), shown as keyed "radio". Only shown:
+ * nothing here acts on it. FT-710: RI0; (TX/RX digit), the others: TX;. */
+static int radio_tx;
+static double radio_tx_t, radio_tx_q;
+#define RADIO_TX_FRESH 3.0
+
 static void rs_on_reply(const char *r) {
     size_t n = strlen(r);
     double t = now();
@@ -2191,6 +2198,8 @@ static void rs_on_reply(const char *r) {
     else if (!strncmp(r, "MD0", 3) && n == 5) { if (r[3] != rs.md) rx_mode_changed(); rs.md = r[3]; rs.t_md = t; }
     else if (!strncmp(r, "FT", 2) && n == 4 && (r[2] == '0' || r[2] == '1')) { rs.ft = r[2]; rs.t_ft = t; }
     else if (!strncmp(r, "PC", 2) && n >= 5 && isdigit((unsigned char)r[2])) { rs.pc = atoi(r + 2); rs.t_pc = t; }
+    else if (is_ft710() && !strncmp(r, "RI", 2) && n == 11) { radio_tx = r[5] != '0'; radio_tx_t = t; }
+    else if (!is_ft710() && !strncmp(r, "TX", 2) && n == 4 && isdigit((unsigned char)r[2])) { radio_tx = r[2] != '0'; radio_tx_t = t; }
     else rx_on_reply(r, n, t);
 }
 
@@ -2648,6 +2657,7 @@ static void rs_poll(double t) {
     RS_ASK(rs.t_ft, rs.q_ft, "FT;", 3 * want);
     if (rs.ft == '1') RS_ASK(rs.t_fb, rs.q_fb, "FB;", want);
 #undef RS_ASK
+    if ((panel_open(t) || hass_open(t)) && t - radio_tx_q >= 1.0) { radio_tx_q = t; own_query(is_ft710() ? "RI0;" : "TX;"); }
 }
 
 /* ---- status file and control FIFO (for the LuCI page) ---------------------- */
@@ -2679,7 +2689,8 @@ static void write_status(double t, double started) {
     fputs(",\"client_name\":", f); json_str(f, client_on ? client_name : "");
     fputs(",\"client_prog\":", f); json_str(f, client_on ? client_prog : "");
     fprintf(f, ",\"session_s\":%.0f,\"keyed\":", client_on ? t - session_start : 0);
-    json_str(f, keyed_at > 0 ? (wspr_state >= W_TX ? "wspr" : "ptt") : t < cw_watch_until ? "cw" : tune_at > 0 ? "tune" : "");
+    json_str(f, keyed_at > 0 ? (wspr_state >= W_TX ? "wspr" : "ptt") : t < cw_watch_until ? "cw" : tune_at > 0 ? "tune"
+             : radio_tx && t - radio_tx_t < RADIO_TX_FRESH && radio_on(t) ? "radio" : "");
     fputs(",\"tune_last\":", f); json_str(f, tune_last);
     {   /* on: codec there or the radio said PS1; off: no codec and PS0; or no answer */
         int codec = codec_present();
