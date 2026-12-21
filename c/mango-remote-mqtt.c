@@ -13,7 +13,12 @@
  * state: <topic>/state (the status JSON as is, retained), availability:
  * <topic>/availability (bridge, last will) and <topic>/server (status file fresh).
  * Commands: <topic>/power/set ON|OFF, <topic>/unkey, <topic>/wspr/send,
- * <topic>/wspr/stop.
+ * <topic>/wspr/stop, <topic>/mode/set NAME, <topic>/power_w/set W, <topic>/width/set "N Hz",
+ * <topic>/rx/<name>/set N and <topic>/txc/<name>/set N (the Receiver and Transmit cards of the
+ * phone page; the transmit ones only with allow_tx). Every payload is checked here before it
+ * becomes a line of the control file, and mango-remote checks it again. While connected the
+ * bridge writes "hass" every 30 s, so that the server keeps the radio's controls fresh (one
+ * query every 3 s).
  *
  * Settings file (mode 600, written by the init script from UCI mango-remote.mqtt):
  * host=, port=, user=, password=, topic= lines. The connection state goes to
@@ -176,14 +181,120 @@ static int read_packet(size_t *len) {
 /* ---- Home Assistant discovery -------------------------------------------------- */
 static char device_json[400];
 
-static void disc(const char *component, const char *object, const char *fields) {
-    char topic[200], payload[2000];
+/* when: an extra availability condition (a Jinja expression on the status), or NULL */
+static void disc_when(const char *component, const char *object, const char *when, const char *fields) {
+    char topic[200], payload[2600], extra[300] = "";
+    if (when) snprintf(extra, sizeof extra, ",{\"topic\":\"%s/state\",\"value_template\":\"{{ 'online' if (%s) else 'offline' }}\"}", opt.topic, when);
     snprintf(topic, sizeof topic, "homeassistant/%s/%s/%s/config", component, opt.node, object);
     snprintf(payload, sizeof payload,
         "{\"unique_id\":\"%s_%s\",\"object_id\":\"%s_%s\",\"device\":%s,"
-        "\"availability\":[{\"topic\":\"%s/availability\"},{\"topic\":\"%s/server\"}],\"availability_mode\":\"all\",%s}",
-        opt.node, object, opt.node, object, device_json, opt.topic, opt.topic, fields);
+        "\"availability\":[{\"topic\":\"%s/availability\"},{\"topic\":\"%s/server\"}%s],\"availability_mode\":\"all\",%s}",
+        opt.node, object, opt.node, object, device_json, opt.topic, opt.topic, extra, fields);
     publish(topic, payload, 1);
+}
+static void disc(const char *component, const char *object, const char *fields) { disc_when(component, object, NULL, fields); }
+
+/* ---- the radio's controls: mode, power, the Receiver and Transmit cards -------------- */
+static const char *const MODES[] = { "LSB", "USB", "CW-U", "CW-L", "AM", "FM", "DATA-U", "DATA-L", "RTTY-L", "RTTY-U" };
+#define NMODES (sizeof MODES / sizeof MODES[0])
+/* Yaesu's width tables (SH): index 0 = the radio's default; SSB, else CW/RTTY/data */
+static const int W_SSB[] = { 0, 300, 400, 600, 850, 1100, 1200, 1500, 1650, 1800, 1950, 2100, 2250, 2400, 2450, 2500, 2600, 2700, 2800, 2900, 3000, 3200, 3500, 4000 };
+static const int W_CW[] = { 0, 50, 100, 150, 200, 250, 300, 350, 400, 450, 500, 600, 800, 1200, 1400, 1700, 2000, 2400, 3000 };
+/* numbers: name, card, label, min, max, step, unit, value template (v = the radio's value),
+ * command template (value = what HA sends), icon */
+static const struct { const char *name, *grp, *label; int min, max, step; const char *unit, *val, *cmd, *icon; } NUMS[] = {
+    { "af",     "rx",  "AF gain",           0, 100, 1,   "%",   "(v / 2.55) | round(0) | int", "(value * 2.55) | round(0) | int", "mdi:volume-high" },
+    { "rf",     "rx",  "RF gain",           0, 100, 1,   "%",   "(v / 2.55) | round(0) | int", "(value * 2.55) | round(0) | int", "mdi:tune-vertical" },
+    { "sql",    "rx",  "Squelch",           0, 100, 1,   NULL,  "v", "value | int", "mdi:volume-off" },
+    { "nbl",    "rx",  "NB level",          0, 10,  1,   NULL,  "v", "value | int", "mdi:flash-off" },
+    { "dnrl",   "rx",  "DNR level",         1, 15,  1,   NULL,  "v", "value | int", "mdi:waveform" },
+    { "notchf", "rx",  "Notch frequency",   10, 3200, 10, "Hz", "v * 10", "(value / 10) | round(0) | int", "mdi:filter-variant-remove" },
+    { "shift",  "rx",  "IF shift",          -1200, 1200, 20, "Hz", "v", "((value / 20) | round(0) * 20) | int", "mdi:arrow-left-right" },
+    { "contf",  "rx",  "Contour frequency", 10, 3200, 10, "Hz", "v", "value | int", "mdi:chart-bell-curve" },
+    { "apff",   "rx",  "APF offset",        -250, 250, 10, "Hz", "(v - 25) * 10", "(value / 10 + 25) | round(0) | int", "mdi:chart-bell-curve-cumulative" },
+    { "mic",    "txc", "MIC gain",          0, 100, 1,   NULL,  "v", "value | int", "mdi:microphone" },
+    { "procl",  "txc", "Processor level",   0, 100, 1,   NULL,  "v", "value | int", "mdi:microphone-settings" },
+    { "monl",   "txc", "Monitor level",     0, 100, 1,   NULL,  "v", "value | int", "mdi:headphones" },
+    { "ks",     "txc", "Keyer speed",       4, 60,  1,   "WPM", "v", "value | int", "mdi:speedometer" },
+};
+static const struct { const char *name, *grp, *label, *icon; } SWITCHES[] = {
+    { "nb", "rx", "NB", "mdi:flash-off" }, { "dnr", "rx", "DNR", "mdi:waveform" }, { "dnf", "rx", "DNF", "mdi:filter-remove" },
+    { "notch", "rx", "Notch", "mdi:filter-variant-remove" }, { "nar", "rx", "Narrow", "mdi:arrow-collapse-horizontal" },
+    { "cont", "rx", "Contour", "mdi:chart-bell-curve" }, { "apf", "rx", "APF", "mdi:chart-bell-curve-cumulative" },
+    { "proc", "txc", "Processor", "mdi:microphone-settings" }, { "mon", "txc", "Monitor", "mdi:headphones" },
+};
+/* selects: name, label, options as a JSON list, value -> option and option -> value as Jinja dicts */
+static const struct { const char *name, *label, *options, *icon; int n; } SELECTS[] = {   /* options: Jinja and JSON alike */
+    { "amp", "Preamp", "['IPO','AMP 1','AMP 2']", "mdi:signal", 3 },
+    { "att", "Attenuator", "['Off','6 dB','12 dB','18 dB']", "mdi:signal-cellular-1", 4 },
+    { "agc", "AGC", "['Off','Fast','Mid','Slow','Auto']", "mdi:tune", 5 },
+};
+#define RX_ON "value_json.power == 'on' and value_json.rx is defined and value_json.rx.af is not none"
+#define TX_ON "value_json.power == 'on' and value_json.allow_tx and value_json.txc is defined and value_json.txc.mic is not none"
+
+static void announce_controls(const char *st) {
+    char f[2000], obj[40], j[600];
+    int n = 0;
+    /* mode and power: as on the page */
+    snprintf(j, sizeof j, "{%% set m = {'1':'LSB','2':'USB','3':'CW-U','7':'CW-L','5':'AM','4':'FM','C':'DATA-U','8':'DATA-L','6':'RTTY-L','9':'RTTY-U'} %%}"
+             "{{ m[value_json.mode] if value_json.mode in m else None }}");
+    snprintf(f, sizeof f, "\"name\":\"Mode\",%s,\"command_topic\":\"%s/mode/set\",\"icon\":\"mdi:sine-wave\","
+             "\"options\":[\"LSB\",\"USB\",\"CW-U\",\"CW-L\",\"AM\",\"FM\",\"DATA-U\",\"DATA-L\",\"RTTY-L\",\"RTTY-U\"],\"value_template\":\"%s\"", st, opt.topic, j);
+    disc_when("select", "mode", "value_json.power == 'on'", f); n++;
+    snprintf(f, sizeof f, "\"name\":\"Output power\",%s,\"command_topic\":\"%s/power_w/set\",\"icon\":\"mdi:flash\","
+             "\"min\":5,\"max\":100,\"step\":1,\"unit_of_measurement\":\"W\",\"mode\":\"slider\","
+             "\"value_template\":\"{{ value_json.pc_w if value_json.pc_w >= 0 else None }}\"", st, opt.topic);
+    disc_when("number", "power_w", "value_json.power == 'on'", f); n++;
+    snprintf(f, sizeof f, "\"name\":\"Frequency\",%s,\"device_class\":\"frequency\",\"unit_of_measurement\":\"MHz\","
+             "\"suggested_display_precision\":4,\"icon\":\"mdi:radio\",\"value_template\":\"{{ (value_json.freq / 1000000) | round(6) if value_json.freq else None }}\"", st);
+    disc_when("sensor", "frequency", "value_json.power == 'on'", f); n++;
+    for (size_t i = 0; i < sizeof NUMS / sizeof NUMS[0]; i++) {
+        char unit[48] = "";
+        if (NUMS[i].unit) snprintf(unit, sizeof unit, ",\"unit_of_measurement\":\"%s\"", NUMS[i].unit);
+        snprintf(j, sizeof j, "{%% set v = value_json.%s.%s %%}{{ (%s) if v is not none else None }}", NUMS[i].grp, NUMS[i].name, NUMS[i].val);
+        snprintf(f, sizeof f, "\"name\":\"%s\",%s,\"command_topic\":\"%s/%s/%s/set\",\"command_template\":\"{{ %s }}\","
+                 "\"value_template\":\"%s\",\"min\":%d,\"max\":%d,\"step\":%d,\"mode\":\"slider\",\"icon\":\"%s\"%s",
+                 NUMS[i].label, st, opt.topic, NUMS[i].grp, NUMS[i].name, NUMS[i].cmd, j, NUMS[i].min, NUMS[i].max, NUMS[i].step, NUMS[i].icon, unit);
+        snprintf(obj, sizeof obj, "%s_%s", NUMS[i].grp, NUMS[i].name);
+        disc_when("number", obj, strcmp(NUMS[i].grp, "rx") ? TX_ON : RX_ON, f); n++;
+    }
+    for (size_t i = 0; i < sizeof SWITCHES / sizeof SWITCHES[0]; i++) {
+        snprintf(f, sizeof f, "\"name\":\"%s\",%s,\"command_topic\":\"%s/%s/%s/set\",\"payload_on\":\"1\",\"payload_off\":\"0\","
+                 "\"value_template\":\"{{ value_json.%s.%s }}\",\"icon\":\"%s\"",
+                 SWITCHES[i].label, st, opt.topic, SWITCHES[i].grp, SWITCHES[i].name, SWITCHES[i].grp, SWITCHES[i].name, SWITCHES[i].icon);
+        snprintf(obj, sizeof obj, "%s_%s", SWITCHES[i].grp, SWITCHES[i].name);
+        disc_when("switch", obj, strcmp(SWITCHES[i].grp, "rx") ? TX_ON : RX_ON, f); n++;
+    }
+    for (size_t i = 0; i < sizeof SELECTS / sizeof SELECTS[0]; i++) {
+        char jo[120]; size_t o = 0;                    /* the options as a JSON list: ' -> " */
+        for (const char *c = SELECTS[i].options; *c && o < sizeof jo - 1; c++) jo[o++] = *c == '\'' ? '"' : *c;
+        jo[o] = 0;
+        snprintf(f, sizeof f, "\"name\":\"%s\",%s,\"command_topic\":\"%s/rx/%s/set\",\"options\":%s,\"icon\":\"%s\","
+                 "\"command_template\":\"{{ %s.index(value) }}\","
+                 "\"value_template\":\"{%% set v = value_json.rx.%s %%}{{ %s[[v, %d] | min] if v is not none else None }}\"",
+                 SELECTS[i].label, st, opt.topic, SELECTS[i].name, jo, SELECTS[i].icon,
+                 SELECTS[i].options, SELECTS[i].name, SELECTS[i].options, SELECTS[i].n - 1);
+        snprintf(obj, sizeof obj, "rx_%s", SELECTS[i].name);
+        disc_when("select", obj, RX_ON, f); n++;
+    }
+    {   /* width: the options of both tables; the bridge finds the index for the current mode */
+        char opts[700] = "[\"default\"";
+        int all[64], na = 0;
+        for (size_t i = 1; i < sizeof W_SSB / sizeof W_SSB[0]; i++) all[na++] = W_SSB[i];
+        for (size_t i = 1; i < sizeof W_CW / sizeof W_CW[0]; i++) {
+            int dup = 0; for (int k = 0; k < na; k++) if (all[k] == W_CW[i]) dup = 1;
+            if (!dup) all[na++] = W_CW[i];
+        }
+        for (int a = 0; a < na; a++) for (int b = a + 1; b < na; b++) if (all[b] < all[a]) { int x = all[a]; all[a] = all[b]; all[b] = x; }
+        for (int a = 0; a < na; a++) snprintf(opts + strlen(opts), sizeof opts - strlen(opts), ",\"%d Hz\"", all[a]);
+        strncat(opts, "]", sizeof opts - strlen(opts) - 1);
+        snprintf(f, sizeof f, "\"name\":\"Width\",%s,\"command_topic\":\"%s/width/set\",\"options\":%s,\"icon\":\"mdi:arrow-expand-horizontal\","
+                 "\"value_template\":\"{%% set v = value_json.rx.width %%}{%% set t = [0,300,400,600,850,1100,1200,1500,1650,1800,1950,2100,2250,2400,2450,2500,2600,2700,2800,2900,3000,3200,3500,4000] "
+                 "if value_json.mode in ['1','2'] else [0,50,100,150,200,250,300,350,400,450,500,600,800,1200,1400,1700,2000,2400,3000] %%}"
+                 "{{ None if v is none or v >= t | length else 'default' if v == 0 else t[v] ~ ' Hz' }}\"", st, opt.topic, opts);
+        disc_when("select", "rx_width", RX_ON " and value_json.mode not in ['4','5','A','B','D','F']", f); n++;
+    }
+    LOG("discovery: %d radio controls", n);
 }
 
 static void announce(void) {
@@ -224,17 +335,37 @@ static void announce(void) {
     D("button", "wspr_send", "\"name\":\"WSPR send\",\"command_topic\":\"%s/wspr/send\",\"icon\":\"mdi:send\"", opt.topic);
     D("button", "wspr_stop", "\"name\":\"WSPR stop\",\"command_topic\":\"%s/wspr/stop\",\"icon\":\"mdi:cancel\"", opt.topic);
 #undef D
-    LOG("discovery published (14 entities, node %s)", opt.node);
+    announce_controls(st);
+    LOG("discovery published (node %s)", opt.node);
 }
 
 /* ---- status and commands ------------------------------------------------------ */
-static void ctl(const char *cmd) {
+static int ctl_write(const char *cmd) {
     int fd = open(opt.ctl, O_WRONLY | O_APPEND | O_CLOEXEC);
-    if (fd < 0) { LOG("control file %s: %s (is mango-remote running?)", opt.ctl, strerror(errno)); return; }
+    if (fd < 0) { LOG("control file %s: %s (is mango-remote running?)", opt.ctl, strerror(errno)); return -1; }
     char line[64]; int n = snprintf(line, sizeof line, "%s\n", cmd);
-    if (write(fd, line, (size_t)n) != n) LOG("control file: %s", strerror(errno));
+    int r = write(fd, line, (size_t)n) == n ? 0 : -1;
+    if (r) LOG("control file: %s", strerror(errno));
     close(fd);
-    LOG("command from Home Assistant: %s", cmd);
+    return r;
+}
+static void ctl(const char *cmd) { if (!ctl_write(cmd)) LOG("command from Home Assistant: %s", cmd); }
+static void ctl_quiet(const char *cmd) { ctl_write(cmd); }
+
+static char status_mode = '2';         /* the radio's mode from the last status (width index) */
+
+/* "N" or "-N", at most 5 digits: the only numbers that go into the control file */
+static int plain_int(const char *p) {
+    const char *c = p + (*p == '-');
+    if (!*c || strlen(c) > 5) return 0;
+    for (; *c; c++) if (*c < '0' || *c > '9') return 0;
+    return 1;
+}
+static int known_name(const char *grp, const char *name) {
+    for (size_t i = 0; i < sizeof NUMS / sizeof NUMS[0]; i++) if (!strcmp(NUMS[i].grp, grp) && !strcmp(NUMS[i].name, name)) return 1;
+    for (size_t i = 0; i < sizeof SWITCHES / sizeof SWITCHES[0]; i++) if (!strcmp(SWITCHES[i].grp, grp) && !strcmp(SWITCHES[i].name, name)) return 1;
+    if (!strcmp(grp, "rx")) for (size_t i = 0; i < sizeof SELECTS / sizeof SELECTS[0]; i++) if (!strcmp(SELECTS[i].name, name)) return 1;
+    return 0;
 }
 
 static void on_publish(size_t n) {
@@ -252,17 +383,46 @@ static void on_publish(size_t n) {
     else if (!strcmp(t, "unkey")) ctl("unkey");
     else if (!strcmp(t, "wspr/send")) ctl("wspr next");
     else if (!strcmp(t, "wspr/stop")) ctl("wspr cancel");
+    else if (!strcmp(t, "mode/set")) {
+        for (size_t i = 0; i < NMODES; i++) if (!strcmp(payload, MODES[i])) { char c[32]; snprintf(c, sizeof c, "mode %s", MODES[i]); ctl(c); return; }
+        LOG("Home Assistant: unknown mode ignored");
+    } else if (!strcmp(t, "power_w/set")) {
+        if (plain_int(payload) && payload[0] != '-') { char c[32]; snprintf(c, sizeof c, "power %d", atoi(payload)); ctl(c); }
+        else LOG("Home Assistant: power: not a number, ignored");
+    } else if (!strcmp(t, "width/set")) {
+        const int *w = status_mode == '1' || status_mode == '2' ? W_SSB : W_CW;
+        int nw = status_mode == '1' || status_mode == '2' ? (int)(sizeof W_SSB / sizeof W_SSB[0]) : (int)(sizeof W_CW / sizeof W_CW[0]);
+        int hz = !strcmp(payload, "default") ? 0 : atoi(payload);
+        for (int i = 0; i < nw; i++) if (w[i] == hz && (hz || !strcmp(payload, "default"))) { char c[32]; snprintf(c, sizeof c, "rx width %d", i); ctl(c); return; }
+        LOG("Home Assistant: width %.20s does not exist in this mode, ignored", payload);
+    } else if (!strncmp(t, "rx/", 3) || !strncmp(t, "txc/", 4)) {
+        char grp[4], name[12]; const char *slash = strchr(t, '/'), *end = slash ? strchr(slash + 1, '/') : NULL;
+        size_t gl = (size_t)(slash - t), nl = end ? (size_t)(end - slash - 1) : 0;
+        if (!end || strcmp(end, "/set") || gl >= sizeof grp || nl == 0 || nl >= sizeof name) return;
+        memcpy(grp, t, gl); grp[gl] = 0; memcpy(name, slash + 1, nl); name[nl] = 0;
+        if (!known_name(grp, name) || !plain_int(payload)) { LOG("Home Assistant: %s %s: ignored", grp, name); return; }
+        char c[48]; snprintf(c, sizeof c, "%s %s %d", grp, name, atoi(payload)); ctl(c);
+    }
 }
 
 /* The parts of the status that should reach HA at once when they change. */
 static void signature(const char *s, char *out, size_t n) {
-    static const char *const keys[] = { "\"power\":", "\"keyed\":", "\"client\":", "\"state\":", "\"allow_tx\":", "\"count\":", "\"times\":" };
+    static const char *const keys[] = { "\"power\":", "\"keyed\":", "\"client\":", "\"state\":", "\"allow_tx\":", "\"count\":", "\"times\":",
+                                        "\"freq\":", "\"mode\":", "\"pc_w\":" };
     size_t o = 0;
     for (size_t i = 0; i < sizeof keys / sizeof keys[0]; i++) {
         const char *p = strstr(s, keys[i]);
         for (int k = 0; p && k < 24 && p[k] && p[k] != ',' && o < n - 1; k++) out[o++] = p[k];
     }
+    /* the radio's controls: the whole objects */
+    static const char *const objs[] = { "\"rx\":{", "\"txc\":{" };
+    for (size_t i = 0; i < 2; i++) {
+        const char *p = strstr(s, objs[i]);
+        for (int k = 0; p && k < 400 && p[k] && p[k] != '}' && o < n - 1; k++) out[o++] = p[k];
+    }
     out[o] = 0;
+    const char *m = strstr(s, "\"mode\":\"");
+    if (m) status_mode = m[8];
 }
 
 static void load_creds(void) {
@@ -339,8 +499,8 @@ int main(int argc, char **argv) {
         subscribe(1, t_sub);
         subscribe(2, "homeassistant/status");
         {
-            char last_sig[256] = "", server_state[8] = "";
-            double last_pub = 0, last_ping = mono(), ping_sent = 0;
+            char last_sig[1024] = "", server_state[8] = "";
+            double last_pub = 0, last_ping = mono(), ping_sent = 0, last_hass = 0;
             while (!g_stop) {
                 struct pollfd pf = { .fd = sock, .events = POLLIN };
                 int r = poll(&pf, 1, 1000);
@@ -363,12 +523,14 @@ int main(int argc, char **argv) {
                 if (got > 0) {
                     buf[got] = 0;
                     buf[strcspn(buf, "\n")] = 0;
-                    char sig[256]; signature(buf, sig, sizeof sig);
+                    char sig[1024]; signature(buf, sig, sizeof sig);
                     if (strcmp(sig, last_sig) || t - last_pub >= 10) {
                         if (publish(t_state, buf, 1)) break;
                         snprintf(last_sig, sizeof last_sig, "%s", sig); last_pub = t;
                     }
                 }
+                /* ask the server to keep the radio's controls fresh for HA (it does so slowly) */
+                if (fresh && (!last_hass || t - last_hass >= 30)) { ctl_quiet("hass"); last_hass = t; }
                 if (t - last_ping >= 30) {
                     if (ping_sent && t - ping_sent > 30) { LOG("broker does not answer PINGREQ"); break; }
                     if (packet(0xC0, NULL, 0)) break;

@@ -231,13 +231,30 @@ Home Assistant MQTT discovery: switch Power; binary sensors On air, Client conne
 (problem), Transmitting allowed; sensors Client (name or IP), SWR, WSPR beacon (state, all beacon fields as attributes), WSPR
 transmissions, WSPR last, WSPR next scheduled; buttons Unkey, WSPR send, WSPR stop.
 
+The radio's controls, as on the phone page (29 entities):
+
+| Entities | Available |
+|---|---|
+| select Mode; number Output power (5–100 W); sensor Frequency (MHz) | radio on |
+| numbers AF gain, RF gain (%), Squelch, NB level, DNR level, Notch frequency, IF shift, Contour frequency, APF offset; switches NB, DNR, DNF, Notch, Narrow, Contour, APF; selects Preamp, Attenuator, AGC, Width (its labels from the mode's table) | radio on, controls read |
+| numbers MIC gain, Processor level, Monitor level, Keyer speed; switches Processor, Monitor | also "Transmitting allowed" (`allow_tx`) |
+
+While the bridge is connected it writes `hass` to the control file every 30 s. The server then reads the
+controls slowly by itself (one query every 3 s, each value about once a minute; after a change at
+once), so Home Assistant has them without the phone page open and a change at the radio's knob shows up
+within about a minute. Without the bridge there is no such polling.
+
 - A separate process on purpose: a broker problem cannot touch the radio server. It reads
   `/tmp/mango-remote.status` and appends to `/tmp/mango-remote.ctl`, so it can do what the phone page can and no
   more – no CAT, no keying of its own; a beacon transmission passes all the server's checks.
 - Topics (base `ft710` by default): `<base>/state` (the status JSON, retained; at once when power, keying,
   client or beacon state change, else every 10 s), `<base>/availability` (last will) and `<base>/server`
   (status file fresh); commands `<base>/power/set` ON|OFF, `<base>/unkey`, `<base>/wspr/send`,
-  `<base>/wspr/stop`. Discovery is published again when Home Assistant announces `homeassistant/status`
+  `<base>/wspr/stop`, `<base>/mode/set` NAME, `<base>/power_w/set` W, `<base>/width/set` "N Hz" or
+  "default" (the bridge finds the index in the current mode's table), `<base>/rx/NAME/set` N and
+  `<base>/txc/NAME/set` N (the names of "Receiver card"). The bridge passes only known names, mode names
+  and plain numbers to the control file; mode, frequency, power and the controls also make the state go
+  out at once. Discovery is published again when Home Assistant announces `homeassistant/status`
   `online`.
 - The init script writes the connection settings to `/var/run/mango-remote-mqtt.conf` (mode 600); procd watches the
   file, so saving restarts only the bridge. The connection state goes to `/tmp/mango-remote-mqtt.status`.

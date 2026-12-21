@@ -2091,11 +2091,14 @@ static const struct { const char *name, *query, *answer, *set; int digits, lo, h
     [TX_KS]     = { "ks",     "KS;",   "KS",   "KS%03d;",   3, 4, 60 },    /* CW keyer speed, WPM */
 };
 #define RX_STALE 10.0                   /* read again after this many seconds */
-static struct { int v[RX_N]; double t[RX_N]; unsigned have; } rx;   /* have: bit i = v[i] known */
+static struct { int v[RX_N]; double t[RX_N], back[RX_N]; unsigned have; } rx;   /* have: bit i = v[i] known;
+                                                                              * back: read back after a set, then */
 static int radio_on(double t);
 static int tx_busy(void);
 static double panel_seen;               /* the page last said it is open ("panel") */
+static double hass_seen;                /* the MQTT bridge (Home Assistant) last asked ("hass") */
 static int rx_turn;
+static double rx_last_q;
 
 static void rx_mode_changed(void) { rx.t[RX_WIDTH] = 0; rx.t[RX_NAR] = 0; }   /* both depend on the mode */
 
@@ -2120,15 +2123,23 @@ static void rx_on_reply(const char *r, size_t n, double t) {
 }
 
 static int panel_open(double t) { return panel_seen > 0 && t - panel_seen < 25; }
+static int hass_open(double t) { return hass_seen > 0 && t - hass_seen < 90; }
 
-/* one stale control per call, in turn; called every 0.5 s */
+/* One stale control per call, in turn; called every 0.5 s. With the page open: every 0.5 s,
+ * each value at most 10 s old. For Home Assistant alone ("hass" from the MQTT bridge, every
+ * 30 s while it is connected): one every 3 s, each value at most about a minute old. */
 static void rx_poll(double t) {
-    if (!panel_open(t) || cat_fd < 0 || tx_busy() || !radio_on(t)) return;
+    int fast = panel_open(t);
+    if ((!fast && !hass_open(t)) || cat_fd < 0 || tx_busy() || !radio_on(t)) return;
+    double stale = fast ? RX_STALE : 60.0;
+    for (int i = 0; i < RX_N; i++)                 /* first what was just set: did the radio take it? */
+        if (rx.back[i] > 0 && t >= rx.back[i]) { rx.back[i] = 0; rx.t[i] = t; rx_last_q = t; own_query(RXC[i].query); return; }
+    if (!fast && t - rx_last_q < 3.0) return;
     for (int k = 0; k < RX_N; k++) {
         int i = (rx_turn + k) % RX_N;
-        if (t - rx.t[i] < RX_STALE || (RX_IS_TX(i) && !opt.allow_tx)) continue;
-        rx_turn = i + 1;
-        rx.t[i] = t - RX_STALE + 2.0;              /* asked: not again for 2 s if no answer comes */
+        if (t - rx.t[i] < stale || (RX_IS_TX(i) && !opt.allow_tx)) continue;
+        rx_turn = i + 1; rx_last_q = t;
+        rx.t[i] = t - stale + 2.0;                 /* asked: not again for 2 s if no answer comes */
         own_query(RXC[i].query);
         return;
     }
@@ -2148,9 +2159,9 @@ static const char *rx_set(int txc, const char *name, const char *val, char *cmd,
     if (i == RX_SHIFT) snprintf(cmd, cmdsz, "IS00%c%04ld;", v < 0 ? '-' : '+', labs(v));
     else if (i == RX_NOTCHF) snprintf(cmd, cmdsz, "BP00001;BP01%03ld;", v);   /* a new notch frequency: notch on */
     else snprintf(cmd, cmdsz, RXC[i].set, (int)v);
-    double back = now() - RX_STALE + 1.5;           /* read back in 1.5 s: the radio may round or refuse */
-    rx.v[i] = (int)v; rx.t[i] = back; rx.have |= 1u << i;
-    if (i == RX_NOTCHF) { rx.v[RX_NOTCH] = 1; rx.t[RX_NOTCH] = back; rx.have |= 1u << RX_NOTCH; }
+    double t = now();                               /* read back in 1.5 s: the radio may round or refuse */
+    rx.v[i] = (int)v; rx.t[i] = t; rx.back[i] = t + 1.5; rx.have |= 1u << i;
+    if (i == RX_NOTCHF) { rx.v[RX_NOTCH] = 1; rx.t[RX_NOTCH] = t; rx.back[RX_NOTCH] = t + 1.5; rx.have |= 1u << RX_NOTCH; }
     return NULL;
 }
 
@@ -2799,6 +2810,8 @@ static void on_ctl_readable(void) {
             }
         } else if (!strcmp(line, "panel")) {
             panel_seen = now();                     /* the page is open: keep the Receiver card fresh */
+        } else if (!strcmp(line, "hass")) {
+            hass_seen = now();                      /* the MQTT bridge is connected: keep them fresh, slowly */
         } else if (!strncmp(line, "rx ", 3) || !strncmp(line, "txc ", 4)) {
             /* the Receiver card (AF/RF gain, squelch, AMP, ATT, AGC, NB, DNR, DNF, notch, width,
              * IF shift, narrow, contour, APF) and the Transmit card (MIC gain, processor, monitor,
@@ -2811,7 +2824,7 @@ static void on_ctl_readable(void) {
             else if (cat_fd < 0 || !radio_on(now())) why = "refused, the radio is off";
             else why = rx_set(txc, name, val, cmd, sizeof cmd);
             if (why) note_refusal("control: %s: %s", line, why);
-            else { LOG("control: %s (%s)", line, cmd); cat_write(cmd); panel_seen = idle_since = now(); }
+            else { LOG("control: %s (%s)", line, cmd); cat_write(cmd); idle_since = now(); }
         } else if (!strcmp(line, "atu tune")) {
             /* the tuner on the dial frequency: AC003; on the FT-710 (it answers ?; to
              * AC002;), AC002; on the others, as Yaesu's software does */
