@@ -187,8 +187,9 @@ input[type=range] { width: 100%; accent-color: var(--accent); min-height: 36px; 
 #rxAmp, #rxAtt { grid-template-columns: repeat(4, 1fr); }
 #rxAmp { grid-template-columns: repeat(3, 1fr); }
 #rxAgc { grid-template-columns: repeat(5, 1fr); }
-#rxToggles { grid-template-columns: repeat(5, 1fr); }
-#rxCard .bands button { padding: 4px 2px; font-variant-numeric: tabular-nums; }
+#rxToggles { grid-template-columns: repeat(4, 1fr); }
+#txToggles { grid-template-columns: repeat(2, 1fr); }
+#rxCard .bands button, #txCard .bands button { padding: 4px 2px; font-variant-numeric: tabular-nums; }
 .rxpair { display: grid; grid-template-columns: 3fr 4fr; gap: 12px; }
 .rxslider { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 0 8px; }
 .rxslider input[type=range] { grid-column: 1 / -1; min-height: 32px; margin: 0; }
@@ -276,6 +277,10 @@ input[type=range] { width: 100%; accent-color: var(--accent); min-height: 36px; 
           <input id="rxDnrl" type="range" min="1" max="15" step="1" data-rx="dnrl"></div>
         <div class="rxslider" id="rxNotchfRow"><label for="rxNotchf">Notch frequency</label><output id="rxNotchfOut"></output>
           <input id="rxNotchf" type="range" min="1" max="320" step="1" data-rx="notchf"></div>
+        <div class="rxslider" id="rxContfRow"><label for="rxContf">Contour frequency</label><output id="rxContfOut"></output>
+          <input id="rxContf" type="range" min="10" max="3200" step="10" data-rx="contf"></div>
+        <div class="rxslider" id="rxApffRow"><label for="rxApff">APF offset</label><output id="rxApffOut"></output>
+          <input id="rxApff" type="range" min="0" max="50" step="1" data-rx="apff"></div>
         <div class="rxslider" id="rxWidthRow"><label for="rxWidth">Width</label><output id="rxWidthOut"></output>
           <input id="rxWidth" type="range" min="0" max="23" step="1" data-rx="width"></div>
         <div class="rxslider"><label for="rxShift">IF shift</label>
@@ -284,6 +289,20 @@ input[type=range] { width: 100%; accent-color: var(--accent); min-height: 36px; 
         <div class="rxslider"><label for="rxSql">Squelch</label><output id="rxSqlOut"></output>
           <input id="rxSql" type="range" min="0" max="100" step="1" data-rx="sql"></div>
         <p id="rxNote" class="note" style="margin:0" hidden></p>
+      </section>
+
+      <section id="txCard" class="card stack" hidden>
+        <div class="cardhead"><h2>Transmit</h2><span></span></div>
+        <div class="rxslider"><label for="txMic">MIC gain</label><output id="txMicOut"></output>
+          <input id="txMic" type="range" min="0" max="100" step="1" data-rx="mic"></div>
+        <div class="rxgroup"><div id="txToggles" class="bands"></div></div>
+        <div class="rxslider" id="txProclRow"><label for="txProcl">Processor level</label><output id="txProclOut"></output>
+          <input id="txProcl" type="range" min="0" max="100" step="1" data-rx="procl"></div>
+        <div class="rxslider" id="txMonlRow"><label for="txMonl">Monitor level</label><output id="txMonlOut"></output>
+          <input id="txMonl" type="range" min="0" max="100" step="1" data-rx="monl"></div>
+        <div class="rxslider" id="txKsRow"><label for="txKs">Keyer speed</label><output id="txKsOut"></output>
+          <input id="txKs" type="range" min="4" max="60" step="1" data-rx="ks"></div>
+        <p id="txNote" class="note" style="margin:0" hidden></p>
       </section>
 
       <section id="listenCard" class="card stack" hidden>
@@ -917,36 +936,69 @@ $('pwrBtns').addEventListener('click', ev => {
 /* ---- Receiver card: the radio's receive controls (rx NAME VALUE); the server reads them back ---- */
 const RX_AMP = ['IPO', 'AMP 1', 'AMP 2'], RX_ATT = ['Off', '6 dB', '12 dB', '18 dB'];
 const RX_AGC = ['Off', 'Fast', 'Mid', 'Slow', 'Auto'];
-const RX_TOGGLES = [['nb', 'NB'], ['dnr', 'DNR'], ['dnf', 'DNF'], ['notch', 'Notch'], ['nar', 'NAR']];
+const RX_TOGGLES = [['nb', 'NB'], ['dnr', 'DNR'], ['dnf', 'DNF'], ['notch', 'Notch'], ['nar', 'NAR'], ['cont', 'Contour'], ['apf', 'APF']];
+const TX_TOGGLES = [['proc', 'Processor'], ['mon', 'Monitor']];
+/* the Transmit card's controls go out as "txc NAME VALUE" and work only with allow_tx (no VOX, no
+ * break-in: VOX keys on audio alone, past every check of the server) */
+const TXC = new Set(['mic', 'proc', 'procl', 'mon', 'monl', 'ks']);
+const rxGrp = k => TXC.has(k) ? 'txc' : 'rx';
+const isCwMode = md => md === '3' || md === '7';
 /* width table (Yaesu CAT manual, SH): index 0 is the radio's default for the roofing filter */
 const RX_W_SSB = [0, 300, 400, 600, 850, 1100, 1200, 1500, 1650, 1800, 1950, 2100, 2250, 2400, 2450, 2500, 2600, 2700, 2800, 2900, 3000, 3200, 3500, 4000];
 const RX_W_CW = [0, 50, 100, 150, 200, 250, 300, 350, 400, 450, 500, 600, 800, 1200, 1400, 1700, 2000, 2400, 3000];
 const rxBtns = (id, labels, name) => { $(id).innerHTML = labels.map((l, i) => '<button data-rx="' + name + '" data-v="' + i + '">' + l + '</button>').join(''); };
 rxBtns('rxAmp', RX_AMP, 'amp'); rxBtns('rxAtt', RX_ATT, 'att'); rxBtns('rxAgc', RX_AGC, 'agc');
-$('rxToggles').innerHTML = RX_TOGGLES.map(([k, l]) => '<button data-rx="' + k + '" data-toggle="1">' + l + '</button>').join('');
+const toggleBtns = list => list.map(([k, l]) => '<button data-rx="' + k + '" data-toggle="1">' + l + '</button>').join('');
+$('rxToggles').innerHTML = toggleBtns(RX_TOGGLES); $('txToggles').innerHTML = toggleBtns(TX_TOGGLES);
 const rxNoWidth = md => 'A45BDF'.includes(md);                /* AM and FM: no width, only NAR */
 const rxWidths = md => md === '1' || md === '2' ? RX_W_SSB : RX_W_CW;
 const RX_FMT = {
   af: v => Math.round(v / 2.55) + ' %', rf: v => Math.round(v / 2.55) + ' %', sql: v => v,
   nbl: v => v, dnrl: v => v, notchf: v => v * 10 + ' Hz', shift: v => (v > 0 ? '+' : '') + v + ' Hz',
   width: v => { const w = rxWidths(st && st.mode)[v]; return v === 0 ? 'default' : w ? w + ' Hz' : '?'; },
+  contf: v => v + ' Hz', apff: v => { const h = (v - 25) * 10; return (h > 0 ? '+' : '') + h + ' Hz'; },
+  mic: v => v, procl: v => v, monl: v => v, ks: v => v + ' WPM',
 };
 let rxHold = {};                                  /* a slider just moved: its value until the radio confirms */
-function rxVal(k) { return rxHold[k] && Date.now() < rxHold[k].until ? rxHold[k].v : st.rx[k]; }
+function rxVal(k) { return rxHold[k] && Date.now() < rxHold[k].until ? rxHold[k].v : (st[rxGrp(k)] || {})[k]; }
 function renderRx() {
   const card = $('rxCard');
   card.hidden = !st || !st.rx;                    /* an older server without the controls */
+  $('txCard').hidden = !st || !st.txc;
   if (card.hidden) return;
   panelPing();
-  const on = st.power === 'on', busy = !!st.keyed, known = Object.values(st.rx).some(v => v !== null);
-  const off = !on || busy || !known;
+  const on = st.power === 'on', busy = !!st.keyed;
+  renderCtlCard(card, on, busy, !on || busy || !Object.values(st.rx).some(v => v !== null));
+  $('rxShift0').disabled = !on || busy;
+  $('rxNblRow').hidden = rxVal('nb') !== 1; $('rxDnrlRow').hidden = rxVal('dnr') !== 1;
+  $('rxNotchfRow').hidden = rxVal('notch') !== 1; $('rxWidthRow').hidden = rxNoWidth(st.mode);
+  $('rxContfRow').hidden = rxVal('cont') !== 1; $('rxApffRow').hidden = rxVal('apf') !== 1 || !isCwMode(st.mode);
+  $('rxToggles').querySelectorAll('button').forEach(b => { if (b.dataset.rx === 'apf') b.hidden = !isCwMode(st.mode); });
+  const agc = rxVal('agc');
+  $('rxcNow').textContent = on && agc >= 4 ? 'AGC auto-' + ['fast', 'mid', 'slow'][agc - 4] : '';
+  const notes = [];
+  if (!on) notes.push('Works with the radio on.');
+  else if (!Object.values(st.rx).some(v => v !== null)) notes.push('Reading the radio…');
+  if (on && busy) notes.push('Changes wait until the transmission ends.');
+  $('rxNote').hidden = !notes.length; $('rxNote').textContent = notes.join(' ');
+  if (!st.txc) return;
+  const tc = $('txCard'), txKnown = Object.values(st.txc).some(v => v !== null);
+  renderCtlCard(tc, on, busy, !on || busy || !st.allow_tx || !txKnown);
+  $('txProclRow').hidden = rxVal('proc') !== 1; $('txMonlRow').hidden = rxVal('mon') !== 1; $('txKsRow').hidden = !isCwMode(st.mode);
+  const tn = [];
+  if (!st.allow_tx) tn.push('Transmitting is not allowed (Settings): these controls work only with it on.');
+  else if (!on) tn.push('Works with the radio on.');
+  else if (!txKnown) tn.push('Reading the radio…');
+  if (st.allow_tx && on && busy) tn.push('Changes wait until the transmission ends.');
+  $('txNote').hidden = !tn.length; $('txNote').textContent = tn.join(' ');
+}
+/* the buttons lit and the sliders set from the radio's values, all disabled when off */
+function renderCtlCard(card, on, busy, off) {
   card.querySelectorAll('.bands button').forEach(b => {
     const v = rxVal(b.dataset.rx);
     const lit = b.dataset.toggle ? v === 1 : b.dataset.rx === 'agc' ? (v >= 4 ? 4 : v) === +b.dataset.v : v === +b.dataset.v;
     b.classList.toggle('on', on && v !== null && lit); b.disabled = off;
   });
-  const agc = rxVal('agc');
-  $('rxcNow').textContent = on && agc >= 4 ? 'AGC auto-' + ['fast', 'mid', 'slow'][agc - 4] : '';
   card.querySelectorAll('input[type=range]').forEach(r => {
     const k = r.dataset.rx, v = rxVal(k), out = $(r.id + 'Out');
     if (k === 'width') r.max = rxWidths(st.mode).length - 1;
@@ -954,31 +1006,26 @@ function renderRx() {
     if (out) out.textContent = on && v !== null && v !== undefined ? RX_FMT[k](+r.value) : '';
     r.disabled = off;
   });
-  $('rxShift0').disabled = off;
-  $('rxNblRow').hidden = rxVal('nb') !== 1; $('rxDnrlRow').hidden = rxVal('dnr') !== 1;
-  $('rxNotchfRow').hidden = rxVal('notch') !== 1; $('rxWidthRow').hidden = rxNoWidth(st.mode);
-  const notes = [];
-  if (!on) notes.push('Works with the radio on.');
-  else if (!known) notes.push('Reading the radio…');
-  if (on && busy) notes.push('Changes wait until the transmission ends.');
-  $('rxNote').hidden = !notes.length; $('rxNote').textContent = notes.join(' ');
 }
 function rxSend(k, v) {
   rxHold[k] = { v, until: Date.now() + 4000 };
   if (k === 'notchf') rxHold.notch = { v: 1, until: Date.now() + 4000 };
-  st.rx[k] = v; renderRx();
-  ctl('rx ' + k + ' ' + v, ({ af: 'AF gain', rf: 'RF gain', sql: 'Squelch', amp: 'Preamp', att: 'Attenuator', agc: 'AGC', nb: 'NB',
+  (st[rxGrp(k)] || {})[k] = v; renderRx();
+  ctl(rxGrp(k) + ' ' + k + ' ' + v, ({ af: 'AF gain', rf: 'RF gain', sql: 'Squelch', amp: 'Preamp', att: 'Attenuator', agc: 'AGC', nb: 'NB',
     nbl: 'NB level', dnr: 'DNR', dnrl: 'DNR level', dnf: 'DNF', notch: 'Notch', notchf: 'Notch frequency', width: 'Width',
-    shift: 'IF shift', nar: 'Narrow' })[k] + ': ' + (RX_FMT[k] ? RX_FMT[k](v) : k === 'amp' ? RX_AMP[v] : k === 'att' ? RX_ATT[v] : k === 'agc' ? RX_AGC[v] : v ? 'on' : 'off'));
+    shift: 'IF shift', nar: 'Narrow', cont: 'Contour', contf: 'Contour frequency', apf: 'APF', apff: 'APF offset',
+    mic: 'MIC gain', proc: 'Processor', procl: 'Processor level', mon: 'Monitor', monl: 'Monitor level', ks: 'Keyer speed' })[k] + ': ' + (RX_FMT[k] ? RX_FMT[k](v) : k === 'amp' ? RX_AMP[v] : k === 'att' ? RX_ATT[v] : k === 'agc' ? RX_AGC[v] : v ? 'on' : 'off'));
 }
-$('rxCard').addEventListener('click', ev => {
-  const b = ev.target.closest('.bands button'); if (!b || !st || !st.rx) return;
-  const k = b.dataset.rx;
-  rxSend(k, b.dataset.toggle ? (rxVal(k) === 1 ? 0 : 1) : +b.dataset.v);
-});
-$('rxCard').querySelectorAll('input[type=range]').forEach(r => {
-  r.addEventListener('input', () => { const o = $(r.id + 'Out'); if (o) o.textContent = RX_FMT[r.dataset.rx](+r.value); });
-  r.addEventListener('change', () => { if (st && st.rx) rxSend(r.dataset.rx, +r.value); });
+['rxCard', 'txCard'].forEach(id => {
+  $(id).addEventListener('click', ev => {
+    const b = ev.target.closest('.bands button'); if (!b || !st || !st[rxGrp(b.dataset.rx)]) return;
+    const k = b.dataset.rx;
+    rxSend(k, b.dataset.toggle ? (rxVal(k) === 1 ? 0 : 1) : +b.dataset.v);
+  });
+  $(id).querySelectorAll('input[type=range]').forEach(r => {
+    r.addEventListener('input', () => { const o = $(r.id + 'Out'); if (o) o.textContent = RX_FMT[r.dataset.rx](+r.value); });
+    r.addEventListener('change', () => { if (st && st[rxGrp(r.dataset.rx)]) rxSend(r.dataset.rx, +r.value); });
+  });
 });
 $('rxShift0').addEventListener('click', () => { if (st && st.rx) rxSend('shift', 0); });
 /* tell the server the page is open, so that it keeps the Receiver card fresh (it reads the radio

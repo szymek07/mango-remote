@@ -10,7 +10,7 @@ rear KEY jack: "key" = keeps transmitting until PS0;, "bi" = BI0; ends it,
 (default 2; "hang" = until PS0;, "swr" = 2 s and no match) and reports it in RI0;
 like the FT-710; AC002; gets "?;" as on the FT-710. radio.raw gets every byte received.
 The receive controls (AG0, RG0, SQ0, PA0, RA0, GT0, NB0, NL0, NR0, RL0, BC0, BP00, BP01, SH0, IS0,
-NA0) answer from rx.json next to the log and their set commands change it; GT0 answers 4 (AUTO) as
+NA0, CO00-CO03, and for the Transmit card MG, PR0, PL, ML0, ML1) answer from rx.json next to the log and their set commands change it; GT0 answers 4 (AUTO) as
 5 (AUTO-MID), as the radio reports the AGC speed it chose.
 """
 import json
@@ -46,10 +46,13 @@ def tuning():
 # receive controls: query -> (answer prefix, digits); the set command is prefix + digits
 RX = {'AG0;': ('AG0', 3), 'RG0;': ('RG0', 3), 'SQ0;': ('SQ0', 3), 'PA0;': ('PA0', 1), 'RA0;': ('RA0', 1),
       'GT0;': ('GT0', 1), 'NB0;': ('NB0', 1), 'NL0;': ('NL0', 3), 'NR0;': ('NR0', 1), 'RL0;': ('RL0', 2),
-      'BC0;': ('BC0', 1), 'BP00;': ('BP00', 3), 'BP01;': ('BP01', 3), 'SH0;': ('SH00', 2), 'NA0;': ('NA0', 1)}
+      'BC0;': ('BC0', 1), 'BP00;': ('BP00', 3), 'BP01;': ('BP01', 3), 'SH0;': ('SH00', 2), 'NA0;': ('NA0', 1),
+      'CO00;': ('CO00', 4), 'CO01;': ('CO01', 4), 'CO02;': ('CO02', 4), 'CO03;': ('CO03', 4),
+      'MG;': ('MG', 3), 'PR0;': ('PR0', 1), 'PL;': ('PL', 3), 'ML0;': ('ML0', 3), 'ML1;': ('ML1', 3)}
 RX_DEFAULT = {'AG0': '100', 'RG0': '255', 'SQ0': '000', 'PA0': '1', 'RA0': '0', 'GT0': '2', 'NB0': '0',
               'NL0': '005', 'NR0': '0', 'RL0': '08', 'BC0': '0', 'BP00': '000', 'BP01': '150', 'SH00': '00',
-              'NA0': '0', 'IS00': '+0000'}
+              'NA0': '0', 'IS00': '+0000', 'CO00': '0000', 'CO01': '1000', 'CO02': '0000', 'CO03': '0025',
+              'MG': '050', 'PR0': '0', 'PL': '050', 'ML0': '000', 'ML1': '050'}
 
 
 def rx_get(prefix):
@@ -76,6 +79,8 @@ def rx_command(c):
         return p + rx_get(p) + ';'
     if c == 'IS0;':
         return 'IS00' + rx_get('IS00') + ';'
+    if c.startswith('KS') and len(c) == 6 and c[2:5].isdigit():
+        open(os.path.join(here, 'ks.txt'), 'w').write(str(int(c[2:5]))); return ''
     if c.startswith('IS00') and len(c) == 10 and c[4] in '+-':
         rx_put('IS00', c[4:9]); return ''
     for p, n in RX.values():

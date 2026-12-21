@@ -2057,7 +2057,9 @@ static double idle_since;               /* the radio was last in use then (idle 
  * The server reads them only while someone has the page open ("panel" from the page,
  * at most one query every 0.5 s), so they cost no CAT traffic otherwise. */
 enum { RX_AF, RX_RF, RX_SQL, RX_AMP, RX_ATT, RX_AGC, RX_NB, RX_NBL, RX_DNR, RX_DNRL, RX_DNF,
-       RX_NOTCH, RX_NOTCHF, RX_WIDTH, RX_SHIFT, RX_NAR, RX_N };
+       RX_NOTCH, RX_NOTCHF, RX_WIDTH, RX_SHIFT, RX_NAR, RX_CONT, RX_CONTF, RX_APF, RX_APFF,
+       TX_MIC, TX_PROC, TX_PROCL, TX_MON, TX_MONL, TX_KS, RX_N };
+#define RX_IS_TX(i) ((i) >= TX_MIC)     /* the Transmit card: only with allow_tx */
 static const struct { const char *name, *query, *answer, *set; int digits, lo, hi; } RXC[RX_N] = {
     [RX_AF]     = { "af",     "AG0;",  "AG0",  "AG0%03d;",  3, 0, 255 },   /* AF gain (the radio's speaker) */
     [RX_RF]     = { "rf",     "RG0;",  "RG0",  "RG0%03d;",  3, 0, 255 },
@@ -2075,6 +2077,18 @@ static const struct { const char *name, *query, *answer, *set; int digits, lo, h
     [RX_WIDTH]  = { "width",  "SH0;",  "SH00", "SH00%02d;", 2, 0, 23 },    /* index into the width table, by mode */
     [RX_SHIFT]  = { "shift",  "IS0;",  "IS00", NULL,        5, -1200, 1200 }, /* IF shift, Hz, IS00+0000; */
     [RX_NAR]    = { "nar",    "NA0;",  "NA0",  "NA0%d;",    1, 0, 1 },
+    [RX_CONT]   = { "cont",   "CO00;", "CO00", "CO00%04d;", 4, 0, 1 },     /* contour on/off */
+    [RX_CONTF]  = { "contf",  "CO01;", "CO01", "CO01%04d;", 4, 10, 3200 }, /* its frequency, Hz */
+    [RX_APF]    = { "apf",    "CO02;", "CO02", "CO02%04d;", 4, 0, 1 },     /* CW audio peak filter */
+    [RX_APFF]   = { "apff",   "CO03;", "CO03", "CO03%04d;", 4, 0, 50 },    /* its offset: 0..50 = -250..+250 Hz */
+    /* Transmit card. Not VOX (VX) nor break-in (BI): VOX keys the radio on audio alone, past every
+     * check here, and break-in changes how CW keys. */
+    [TX_MIC]    = { "mic",    "MG;",   "MG",   "MG%03d;",   3, 0, 100 },
+    [TX_PROC]   = { "proc",   "PR0;",  "PR0",  "PR0%d;",    1, 0, 1 },     /* 0 off, 1 on (as Hamlib: the manual's 1/2 is wrong) */
+    [TX_PROCL]  = { "procl",  "PL;",   "PL",   "PL%03d;",   3, 0, 100 },
+    [TX_MON]    = { "mon",    "ML0;",  "ML0",  "ML0%03d;",  3, 0, 1 },     /* monitor on/off */
+    [TX_MONL]   = { "monl",   "ML1;",  "ML1",  "ML1%03d;",  3, 0, 100 },
+    [TX_KS]     = { "ks",     "KS;",   "KS",   "KS%03d;",   3, 4, 60 },    /* CW keyer speed, WPM */
 };
 #define RX_STALE 10.0                   /* read again after this many seconds */
 static struct { int v[RX_N]; double t[RX_N]; unsigned have; } rx;   /* have: bit i = v[i] known */
@@ -2099,6 +2113,7 @@ static void rx_on_reply(const char *r, size_t n, double t) {
             v = atoi(d);
         }
         if (i == RX_AGC && v > 6) return;
+        if (i == TX_PROC) v = v != 0;                  /* a 2 (the manual's "on") counts as on too */
         rx.v[i] = v; rx.t[i] = t; rx.have |= 1u << i;
         return;
     }
@@ -2111,7 +2126,7 @@ static void rx_poll(double t) {
     if (!panel_open(t) || cat_fd < 0 || tx_busy() || !radio_on(t)) return;
     for (int k = 0; k < RX_N; k++) {
         int i = (rx_turn + k) % RX_N;
-        if (t - rx.t[i] < RX_STALE) continue;
+        if (t - rx.t[i] < RX_STALE || (RX_IS_TX(i) && !opt.allow_tx)) continue;
         rx_turn = i + 1;
         rx.t[i] = t - RX_STALE + 2.0;              /* asked: not again for 2 s if no answer comes */
         own_query(RXC[i].query);
@@ -2119,11 +2134,12 @@ static void rx_poll(double t) {
     }
 }
 
-/* "rx NAME VALUE" from the page. Returns a reason when refused, else NULL. */
-static const char *rx_set(const char *name, const char *val, char *cmd, size_t cmdsz) {
+/* "rx NAME VALUE" / "txc NAME VALUE" from the page. Returns a reason when refused, else NULL. */
+static const char *rx_set(int txc, const char *name, const char *val, char *cmd, size_t cmdsz) {
     int i;
-    for (i = 0; i < RX_N; i++) if (!strcmp(name, RXC[i].name)) break;
+    for (i = 0; i < RX_N; i++) if (!strcmp(name, RXC[i].name) && RX_IS_TX(i) == txc) break;
     if (i == RX_N) return "unknown control";
+    if (txc && !opt.allow_tx) return "transmitting is not allowed (allow_tx)";
     char *e; long v = strtol(val, &e, 10);
     if (!*val || *e || v < RXC[i].lo || v > RXC[i].hi) return "value out of range";
     if (i == RX_SHIFT && v % 20) return "IF shift goes in 20 Hz steps";
@@ -2139,11 +2155,18 @@ static const char *rx_set(const char *name, const char *val, char *cmd, size_t c
 }
 
 static void rx_status(FILE *f) {
-    fputs(",\"rx\":{", f);
-    for (int i = 0; i < RX_N; i++)
-        if (rx.have & (1u << i)) fprintf(f, "%s\"%s\":%d", i ? "," : "", RXC[i].name, rx.v[i]);
-        else fprintf(f, "%s\"%s\":null", i ? "," : "", RXC[i].name);
-    fputs("}", f);
+    for (int g = 0; g < 2; g++) {                  /* "rx": the Receiver card, "txc": the Transmit card */
+        fputs(g ? ",\"txc\":{" : ",\"rx\":{", f);
+        int first = 1;
+        for (int i = 0; i < RX_N; i++) {
+            if (RX_IS_TX(i) != g) continue;
+            int known = (rx.have & (1u << i)) && (!g || opt.allow_tx);
+            if (known) fprintf(f, "%s\"%s\":%d", first ? "" : ",", RXC[i].name, rx.v[i]);
+            else fprintf(f, "%s\"%s\":null", first ? "" : ",", RXC[i].name);
+            first = 0;
+        }
+        fputs("}", f);
+    }
 }
 
 static void rs_on_reply(const char *r) {
@@ -2776,15 +2799,17 @@ static void on_ctl_readable(void) {
             }
         } else if (!strcmp(line, "panel")) {
             panel_seen = now();                     /* the page is open: keep the Receiver card fresh */
-        } else if (!strncmp(line, "rx ", 3)) {
-            /* the Receiver card: AF/RF gain, squelch, AMP, ATT, AGC, NB, DNR, DNF, notch,
-             * width, IF shift, narrow. None keys the radio; not while anything transmits. */
+        } else if (!strncmp(line, "rx ", 3) || !strncmp(line, "txc ", 4)) {
+            /* the Receiver card (AF/RF gain, squelch, AMP, ATT, AGC, NB, DNR, DNF, notch, width,
+             * IF shift, narrow, contour, APF) and the Transmit card (MIC gain, processor, monitor,
+             * keyer speed; only with allow_tx). None keys the radio; not while anything transmits. */
+            int txc = line[0] == 't';
             char name[12] = "", val[12] = "", cmd[32];
             const char *why = NULL;
-            if (sscanf(line + 3, "%11s %11s", name, val) != 2) why = "rx NAME VALUE";
+            if (sscanf(line + (txc ? 4 : 3), "%11s %11s", name, val) != 2) why = txc ? "txc NAME VALUE" : "rx NAME VALUE";
             else if (tx_busy()) why = "refused while transmitting";
             else if (cat_fd < 0 || !radio_on(now())) why = "refused, the radio is off";
-            else why = rx_set(name, val, cmd, sizeof cmd);
+            else why = rx_set(txc, name, val, cmd, sizeof cmd);
             if (why) note_refusal("control: %s: %s", line, why);
             else { LOG("control: %s (%s)", line, cmd); cat_write(cmd); panel_seen = idle_since = now(); }
         } else if (!strcmp(line, "atu tune")) {

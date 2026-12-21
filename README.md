@@ -4,7 +4,8 @@
 > this copy ([github.com/szymek07/mango-remote](https://github.com/szymek07/mango-remote)) was forked from
 > it and changed: a rigctld port for logging programs such as WaveLogGate, Mode, Power and Receiver
 > cards on the phone page (the radio's receive controls: AF and RF gain, preamp, attenuator, AGC, NB, DNR,
-> DNF, notch, width, IF shift, squelch), and releases built by GitHub Actions with an installer that runs on the router (one
+> DNF, notch, contour, APF, width, IF shift, squelch), a Transmit card (MIC gain, processor, monitor, keyer
+> speed; only with transmitting allowed), and releases built by GitHub Actions with an installer that runs on the router (one
 > command, no build on your computer: [INSTALL.md](INSTALL.md)). The original's changes are merged in
 > now and then (see "This fork" at the end). Questions about this fork's changes belong here, not to the
 > original's author.
@@ -37,7 +38,8 @@ Because the router is an ordinary Linux machine, it can do more than the box it 
 - A rigctld port for logging programs (WaveLogGate and others): frequency, mode and power whoever holds the
   one SCU-LAN10 session, never transmitting.
 - The radio's receive controls on the phone page: AF and RF gain, preamp (IPO, AMP 1, AMP 2), attenuator,
-  AGC, noise blanker, DNR, DNF, manual notch, width, IF shift, narrow, squelch, the current settings lit.
+  AGC, noise blanker, DNR, DNF, manual notch, contour, APF, width, IF shift, narrow, squelch, the current
+  settings lit; and, with transmitting allowed, MIC gain, speech processor, monitor and CW keyer speed.
 - Switching the radio off when nobody has used it for a set time, if it was switched on remotely.
 - Open source code that can be read, changed and extended.
 
@@ -114,8 +116,8 @@ On the Mango: `/usr/share/mango-remote/mango-remote`, service `/etc/init.d/mango
 `AC002;` on the others; band plan and power checked as for a carrier there, the tuner may be off; the end
 read from `RI0;` on the FT-710, `TX;` on the others, the SWR (`RM6;`) at the end shown; no SWR guard while it tunes, the stuck-TX watchdog
 after; stopped after 30 s), `tune HZ`, `mode LSB|USB|CW-U|CW-L|AM|FM|DATA-U|DATA-L|RTTY-L|RTTY-U`, `power W` (5–100 W, `PC`; the
-three refused while transmitting), `rx NAME VALUE` (the receive controls, see "Receiver card"; refused while
-transmitting), `panel` (the page is open: read the receive controls), `wspr next`, `wspr send N K [HZ,HZ...]` (N transmissions, one in every K-th slot, on these dial frequencies in turn from the first) and `wspr cancel` – the web page cannot send arbitrary CAT. Packages: `kmod-usb-audio kmod-usb-serial-cp210x alsa-utils`.
+three refused while transmitting), `rx NAME VALUE` and `txc NAME VALUE` (the receive and transmit controls, see "Receiver card";
+refused while transmitting, `txc` also without `allow_tx`), `panel` (the page is open: read the receive controls), `wspr next`, `wspr send N K [HZ,HZ...]` (N transmissions, one in every K-th slot, on these dial frequencies in turn from the first) and `wspr cancel` – the web page cannot send arbitrary CAT. Packages: `kmod-usb-audio kmod-usb-serial-cp210x alsa-utils`.
 
 Checked against the simulated radio: `TX1;` and `KY` go out only after `AC001;` and are refused on
 `AC000;` or without an answer; `TX0;` after 2 s of client silence; commands queued behind a held-back
@@ -272,8 +274,8 @@ cap is not.
 Below Mode and Power, the Radio tab has the radio's receive controls, the current setting lit or on the
 slider: AF gain (the radio's speaker, not the audio on the network), RF gain, preamp (IPO, AMP 1, AMP 2),
 attenuator (off, 6, 12, 18 dB), AGC (off, fast, mid, slow, auto; the speed auto chose is named), NB, DNR,
-DNF, manual notch and narrow (on and off; NB level, DNR level and the notch frequency appear while they are
-on), width (the radio's table for SSB, or for CW, RTTY and data; none in AM and FM), IF shift (20 Hz steps,
+DNF, manual notch, narrow, contour and APF (on and off; NB level, DNR level, the notch and contour
+frequencies and the APF offset appear while they are on; APF only in CW), width (the radio's table for SSB, or for CW, RTTY and data; none in AM and FM), IF shift (20 Hz steps,
 "0" centres it) and squelch.
 
 A tap or a moved slider writes `rx NAME VALUE` to the control file:
@@ -291,6 +293,9 @@ A tap or a moved slider writes `rx NAME VALUE` to the control file:
 | `notchf` | 1–320 (× 10 Hz; switches the notch on) | `BP01` |
 | `width` | 0 (default) –23 in SSB, –18 otherwise; not in AM and FM | `SH00` |
 | `shift` | −1200 to 1200 Hz in 20 Hz steps | `IS00` |
+| `cont`, `apf` | 0 off, 1 on | `CO00`, `CO02` |
+| `contf` | 10–3200 Hz | `CO01` |
+| `apff` | 0–50 (−250 to +250 Hz, 25 = centre) | `CO03` |
 
 Formats from Yaesu's CAT manual (FTDX10 and FT-710 share them; flrig's and Hamlib's FT-710 drivers use
 the same). None of them keys the radio. They are refused while anything transmits and with the radio
@@ -301,6 +306,25 @@ visible, and for 25 s after that the server asks one control every 0.5 s whose v
 like the server's other own queries: a connected client never sees them. Without the page there is no
 extra CAT traffic. Status: `rx` with each value, `null` until read. The page sends its commands one after
 another, 0.4 s apart: the control file is replaced on every write.
+
+### Transmit card
+
+Below the Receiver card: MIC gain, speech processor (on and off, its level while on), monitor (on and off,
+its level while on) and, in CW, the keyer speed. A change writes `txc NAME VALUE`:
+
+| NAME | VALUE | CAT |
+|---|---|---|
+| `mic` | 0–100 | `MG` |
+| `proc` | 0 off, 1 on | `PR0` (0/1 as Hamlib uses it; Yaesu's manual says 1/2, which Hamlib reports wrong) |
+| `procl` | 0–100 | `PL` |
+| `mon` | 0 off, 1 on | `ML0` |
+| `monl` | 0–100 | `ML1` |
+| `ks` | 4–60 WPM | `KS` |
+
+The card works only with "Transmitting allowed" (`allow_tx`): without it the controls are disabled with a
+note, the server refuses `txc` and does not read them. None of them keys the radio. VOX and break-in are
+deliberately not there: VOX keys the radio on audio alone, past every check here (tuner, band plan, power
+caps), and break-in changes how CW keys.
 
 ## Logging programs (rigctld port)
 
