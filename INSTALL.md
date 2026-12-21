@@ -5,9 +5,9 @@ router's USB port, and SCU-LAN10 clients (POTACAT and others) reach the radio ov
 
 **Two ways to install:**
 
-- **From a release, on the router** (step 3): one command on the router's command line downloads the
-  program built by GitHub Actions, installs what it needs and starts it. No compiler, no build on your
-  computer. For the Mango and other MT7628 routers (MIPS, little endian).
+- **From a release** (step 3): the program built by GitHub Actions, brought to the router by one command
+  there or by one command on your computer over SSH; the installer adds what it needs and starts it. No
+  compiler, no build. For the Mango and other MT7628 routers (MIPS, little endian).
 - **From source** (steps 4 to 6): you build mango-remote on a Linux or macOS computer (on Windows: in WSL),
   and `deploy.sh` copies it to the router over SSH. For changes of your own, and for routers with other
   CPUs. OpenWrt has no compiler, so the build cannot run on the router.
@@ -23,8 +23,8 @@ Use at your own risk: the software keys a transmitter and comes without warranty
 - **An FT-710** with its USB cable (type B to type A) to the router.
 - **A ferrite ring on the USB cable** if you transmit with high power. Without one, the USB link can drop
   through RF.
-- **For the release install:** an SSH client to reach the router's command line (`ssh root@ROUTER`;
-  Windows 10 and 11 have one in PowerShell) and internet on the router.
+- **For the release install:** an SSH client to reach the router (`ssh root@ROUTER`; Windows 10 and 11
+  have one in PowerShell), and internet on the router or on your computer.
 - **Only to build from source:** a Linux or macOS computer with `git`, `make`, `ssh` and `tar`, and
   [Zig](https://ziglang.org/download/) 0.17 or newer as the C cross compiler (download and unpack it,
   or `brew install zig` on macOS). Zig is not needed on the router. On Windows, use WSL (next section).
@@ -89,50 +89,109 @@ ssh root@ROUTER 'ls /dev/ttyUSB*; cat /proc/asound/cards'
 # /dev/ttyUSB0 /dev/ttyUSB1, and a C-Media "USB Audio Device"
 ```
 
-## 3. Install from a release (on the router)
+## 3. Install from a release
 
-Log in to the router and run the installer as root:
+A release holds the router programs already built (`mango-remote-openwrt-mipsel.tar.gz`), the installer
+`install.sh` and `SHA256SUMS`. Three ways to bring it to the router, all ending in the same installer:
+
+| Way | When |
+|---|---|
+| **A. On the router** | the router reaches github.com over HTTPS |
+| **B. From your computer** with `remote-install.sh` | the router cannot reach GitHub (the download hangs at `Connecting to ...` or fails); Linux, macOS or WSL |
+| **C. By hand** | Windows without WSL, or to see every step |
+
+### A. On the router
 
 ```sh
 ssh root@ROUTER
-wget -qO- https://github.com/szymek07/mango-remote/releases/latest/download/install.sh | sh
+wget -O /tmp/install.sh https://github.com/szymek07/mango-remote/releases/latest/download/install.sh && sh /tmp/install.sh
 ```
 
-It does, in this order:
+Do not shorten it to `wget -qO- ... | sh`: if the download fails, that ends without a word and installs
+nothing. If `wget` stays at `Connecting to ...` for more than half a minute, stop it with Ctrl+C and use B.
+
+### B. From your computer (`remote-install.sh`)
+
+Needs `curl` (or `wget`), `ssh` and `tar` on the computer; no Zig, no build. In a clone of this repository
+or with only the script downloaded:
+
+```sh
+curl -fLO https://raw.githubusercontent.com/szymek07/mango-remote/main/openwrt/remote-install.sh
+sh remote-install.sh ROUTER            # e.g. sh remote-install.sh 192.168.73.40
+sh remote-install.sh ROUTER v0.1.2     # a given release instead of the newest
+```
+
+It downloads the release on the computer, checks it against `SHA256SUMS`, copies it to the router over
+SSH (into `/tmp/mango-remote-release`, removed afterwards) and runs the installer there. Without an SSH
+key it asks for the root password twice. It passes `FORCE=1` and `MR_NO_PACKAGES=1` on (see below).
+
+### C. By hand
+
+1. On the release page (github.com/szymek07/mango-remote → Releases → the newest) download
+   `mango-remote-openwrt-mipsel.tar.gz`, `install.sh` and `SHA256SUMS` into one folder.
+2. Copy the three files to the router's `/tmp`. From a terminal in that folder (Windows: PowerShell):
+
+   ```sh
+   scp -O mango-remote-openwrt-mipsel.tar.gz install.sh SHA256SUMS root@ROUTER:/tmp/
+   ```
+
+   `-O` uses the old copy protocol: OpenWrt has no SFTP server, which newer `scp` uses otherwise. An
+   older `scp` that does not know `-O` works without it. WinSCP works too (file protocol SCP).
+3. Run the installer with the package as argument:
+
+   ```sh
+   ssh -t root@ROUTER 'sh /tmp/install.sh /tmp/mango-remote-openwrt-mipsel.tar.gz'
+   ```
+
+   It checks the package against `SHA256SUMS` next to it.
+
+### What the installer does
 
 1. checks that the router is OpenWrt on a MIPS little endian CPU (MT7628, such as the Mango) and that no
    client is connected (a client's operator may be transmitting; `FORCE=1` overrides, check first that the
    radio is not keyed);
-2. downloads `mango-remote-openwrt-mipsel.tar.gz` of the newest release and checks it against
-   `SHA256SUMS`;
-3. installs the OpenWrt packages `kmod-usb-audio kmod-usb-serial-cp210x alsa-utils luci rpcd-mod-file`
-   (`apk` on OpenWrt 25.12 and newer, `opkg` before);
+2. way A only: downloads `mango-remote-openwrt-mipsel.tar.gz` of the newest release (it gives up after
+   20 s without data); then checks it against `SHA256SUMS`;
+3. installs those of the OpenWrt packages `kmod-usb-audio kmod-usb-serial-cp210x alsa-utils luci
+   rpcd-mod-file` that are missing (`apk` on OpenWrt 25.12 and newer, `opkg` before). When all are there,
+   as on every update, it uses no network at all;
 4. installs the server, the MQTT bridge, the init script, the phone page and the LuCI entry, and a default
    `/etc/config/mango-remote` only if there is none (transmitting off);
 5. on a first install asks for the **credentials for the clients** (user name, then a password of 10 to 32
    characters, twice, not shown) and stores them in `/etc/mango-remote/credentials` (mode 600);
 6. adds every file to `/etc/sysupgrade.conf`, so that they survive a firmware upgrade, enables the
-   service and starts it, and names the address of the radio page.
+   service, restarts it and names the address of the radio page.
 
-Variants:
+Options, set in front of `sh` (for example `FORCE=1 sh /tmp/install.sh`, or
+`FORCE=1 sh remote-install.sh ROUTER`):
 
-```sh
-# a given release instead of the newest
-wget -qO- https://github.com/szymek07/mango-remote/releases/latest/download/install.sh | MR_VERSION=v0.1.0 sh
-# credentials without the question (they end up in the shell history)
-wget -qO- .../install.sh | MR_USER=k1abc MR_PASSWORD='a long password' sh
-# no internet on the router: download mango-remote-openwrt-mipsel.tar.gz, install.sh and SHA256SUMS
-# from the release page on your computer, then
-scp -O mango-remote-openwrt-mipsel.tar.gz install.sh SHA256SUMS root@ROUTER:/tmp/
-ssh root@ROUTER 'sh /tmp/install.sh /tmp/mango-remote-openwrt-mipsel.tar.gz'
-```
+| Option | Effect |
+|---|---|
+| `MR_VERSION=v0.1.2` | way A: a given release instead of the newest |
+| `FORCE=1` | install also with a client connected |
+| `MR_NO_PACKAGES=1` | do not install missing packages (it names them) |
+| `MR_USER=... MR_PASSWORD=...` | credentials without the question (they end up in the shell history) |
 
-Without a terminal (for example `ssh root@ROUTER 'wget ... | sh'` without `-t`), the installer cannot ask
-for the credentials: it installs everything, does not start the service and says how to create the file.
-`wget` needs HTTPS support, which OpenWrt 25.12 has by default; on older images:
+**Packages by hand**, if the installer hangs at "OpenWrt packages to install" (the router cannot reach
+downloads.openwrt.org either): download the `.apk` files (OpenWrt 24.10 and older: `.ipk`) for your
+OpenWrt version and CPU (`mipsel_24kc`) from downloads.openwrt.org on your computer, copy them to `/tmp`
+and run `apk add --allow-untrusted /tmp/*.apk` (`opkg install /tmp/*.ipk`); then the installer again with
+`MR_NO_PACKAGES=1`. On a router that had mango-remote before, the packages are already there.
+
+Without a terminal (`ssh root@ROUTER 'sh /tmp/install.sh ...'` without `-t`), the installer cannot ask
+for the credentials on a first install: it installs everything, does not start the service and says how
+to create the file. `wget` needs HTTPS support, which OpenWrt 25.12 has by default; on older images:
 `opkg install ca-bundle libustream-mbedtls`.
 
-Then continue with step 7. To update later, run the same command again: settings and credentials stay.
+Check afterwards, on the router:
+
+```sh
+cat /usr/share/mango-remote/VERSION                  # the installed release
+logread -e mango-remote | tail                       # ... radio serial ports open ...; rigctld port 4532
+```
+
+Then continue with step 7 (and refresh the radio page with Ctrl+Shift+R). To update later, take the same
+way again: settings and credentials stay.
 
 ## 4. Build (on your computer, only for the source install)
 
@@ -216,10 +275,10 @@ ssh root@ROUTER 'logread -e mango-remote | tail'
 
 ## Update
 
-From a release, on the router:
+From a release: way A, B or C of step 3 again, for example from your computer:
 
 ```sh
-wget -qO- https://github.com/szymek07/mango-remote/releases/latest/download/install.sh | sh
+sh remote-install.sh ROUTER
 ```
 
 From source, on your computer:
@@ -245,7 +304,9 @@ ssh root@ROUTER '/etc/init.d/mango-remote disable; /etc/init.d/mango-remote stop
 
 | Symptom | Cause / fix |
 |---|---|
-| Installer: "download failed" | no internet or no HTTPS support on the router (see step 3), or the release does not exist (`MR_VERSION`) |
+| Installer: "download failed", or `wget` hangs at `Connecting to ...` | the router does not reach GitHub over HTTPS: install from your computer (step 3, way B or C) |
+| Installer hangs at "OpenWrt packages to install" | the router does not reach downloads.openwrt.org: Ctrl+C, packages by hand (step 3) |
+| New cards (Mode, Power) missing on the radio page | the old version still runs (`cat /usr/share/mango-remote/VERSION` fails or names an older one), or the browser shows the old page: Ctrl+Shift+R |
 | Installer: "built for MIPS little endian routers" | another CPU: install from source (step 4, "Other routers") |
 | Installer: "NOT started: no credentials yet" | it ran without a terminal: create the credentials file as it says, then `/etc/init.d/mango-remote restart` |
 | Client gets no answer at login | wrong user or password (the protocol does not reject, it stays silent). A login while another client is connected takes over its session |

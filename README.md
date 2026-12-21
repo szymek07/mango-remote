@@ -52,8 +52,8 @@ any warranty (see the licence). The author is not liable for damage to the radio
 other equipment, for interference, or for transmissions that break the rules where you operate. You are
 responsible as the licensed operator for everything your station sends.
 
-Installation: see [INSTALL.md](INSTALL.md); in short, on the router:
-`wget -qO- https://github.com/szymek07/mango-remote/releases/latest/download/install.sh | sh`.
+Installation: see [INSTALL.md](INSTALL.md); in short, from a computer with SSH access to the router:
+`curl -fLO https://raw.githubusercontent.com/szymek07/mango-remote/main/openwrt/remote-install.sh && sh remote-install.sh ROUTER`.
 
 ![The Mango (yellow) on top of an FT-710, next to Yaesu's SCU-LAN10 it replaces](docs/ft710-mango.jpg)
 
@@ -87,7 +87,7 @@ Parts:
   logs in to rpcd as root over `/ubus` (session kept 24 h in the browser) and uses the same status
   and control files as LuCI. Every setting is there (Settings tab), and the last log lines.
 - `openwrt/install.sh` – installs or updates a release on the router (packages, files, credentials,
-  service); `openwrt/package.sh` packs a build into such a release; `.github/workflows/release.yml` builds
+  service); `openwrt/remote-install.sh` brings a release there from a computer; `openwrt/package.sh` packs a build into such a release; `.github/workflows/release.yml` builds
   and publishes one for every tag `v*`.
 - `c/test/` – a simulated radio on a pseudo terminal, to test the keying logic without RF.
 - `testclient.py` – test client for the SCU-LAN10 protocol (login, CAT, RX and TX audio), see below.
@@ -405,7 +405,8 @@ router), `install.sh` and `SHA256SUMS`:
 git tag v0.1.1 && git push origin v0.1.1
 ```
 
-The router installs the newest release with `wget -qO- https://github.com/szymek07/mango-remote/releases/latest/download/install.sh | sh`
+The router installs the newest release with `openwrt/remote-install.sh ROUTER` from a computer, or
+itself with `wget -O /tmp/install.sh https://github.com/szymek07/mango-remote/releases/latest/download/install.sh && sh /tmp/install.sh`
 (see INSTALL.md). The repository has to be public for that: the router downloads without a login.
 
 # License

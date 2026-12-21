@@ -2,13 +2,15 @@
 # Installs or updates mango-remote on an OpenWrt router (MT7628, such as the GL.iNet Mango) from a
 # GitHub release. On the router, as root:
 #
-#   wget -qO- https://github.com/szymek07/mango-remote/releases/latest/download/install.sh | sh
+#   wget -O /tmp/install.sh https://github.com/szymek07/mango-remote/releases/latest/download/install.sh && sh /tmp/install.sh
 #
-# or with the release files copied to the router (no internet there):
+# or with the release files copied to the router (no internet there, or GitHub out of its reach;
+# openwrt/remote-install.sh does that from a computer):
 #
 #   sh install.sh mango-remote-openwrt-mipsel.tar.gz
 #
-# It installs the OpenWrt packages it needs (apk on 25.12 and newer, opkg before), the server, the
+# It installs the OpenWrt packages it needs and does not have yet (apk on 25.12 and newer, opkg
+# before; nothing is downloaded when all are there, as on an update), the server, the
 # MQTT bridge, the init script, the phone page and the LuCI entry; keeps /etc/config/mango-remote and
 # the credentials if they exist (asks for the credentials on a first install); adds the files to
 # /etc/sysupgrade.conf; enables and restarts the service. It refuses while a client is connected.
@@ -33,8 +35,17 @@ svc() {
 	"$@"
 }
 
-fetch() {   # URL FILE
-	wget -q -O "$2" "$1" </dev/null || { rm -f "$2"; return 1; }
+fetch() {   # URL FILE; -T: give up after 20 s without data instead of hanging
+	wget -q -T 20 -O "$2" "$1" </dev/null || { rm -f "$2"; return 1; }
+}
+
+# Whether an OpenWrt package is installed (no network). With MR_ROOT (tests) from the files.
+installed() {   # NAME
+	if [ -z "$R" ] && command -v apk >/dev/null 2>&1; then apk info -e "$1" >/dev/null 2>&1
+	elif [ -z "$R" ] && command -v opkg >/dev/null 2>&1; then opkg status "$1" 2>/dev/null | grep -q '^Status:.* installed'
+	elif [ -f "$R/lib/apk/db/installed" ]; then grep -qx "P:$1" "$R/lib/apk/db/installed"
+	elif [ -f "$R/usr/lib/opkg/status" ]; then grep -qx "Package: $1" "$R/usr/lib/opkg/status"
+	else return 1; fi
 }
 
 # The user and password for the clients, from MR_USER/MR_PASSWORD or asked on the terminal.
@@ -94,7 +105,7 @@ main() {
 		if [ -n "${MR_VERSION:-}" ]; then base="https://github.com/$REPO/releases/download/$MR_VERSION"
 		else base="https://github.com/$REPO/releases/latest/download"; fi
 		say "downloading $base/$PKG"
-		fetch "$base/$PKG" "$W/$PKG" || die "download failed (internet on the router? HTTPS support: apk add ca-bundle libustream-mbedtls)"
+		fetch "$base/$PKG" "$W/$PKG" || die "download failed. If the router cannot reach GitHub, install from a computer: openwrt/remote-install.sh ROUTER (see INSTALL.md)"
 		fetch "$base/SHA256SUMS" "$W/SHA256SUMS" || die "download of SHA256SUMS failed"
 	fi
 	if [ -f "$W/SHA256SUMS" ]; then
@@ -108,12 +119,20 @@ main() {
 	elif [ -x "$R/usr/share/mango-remote/mango-remote" ]; then say "updating (installed by deploy.sh) -> $new"
 	else say "installing $new"; fi
 
-	if [ -z "${MR_NO_PACKAGES:-}" ] && [ -z "$R" ]; then
-		say "OpenWrt packages: $PACKAGES"
+	missing=
+	for p in $PACKAGES; do installed "$p" || missing="$missing $p"; done
+	if [ -z "$missing" ]; then
+		say "OpenWrt packages: all there"
+	elif [ -n "${MR_NO_PACKAGES:-}" ]; then
+		say "OpenWrt packages missing, not installed (MR_NO_PACKAGES):$missing"
+	elif [ -n "$R" ]; then
+		echo "(test) would install:$missing"
+	else
+		say "OpenWrt packages to install:$missing (if this hangs: Ctrl+C, install them by hand, see INSTALL.md)"
 		if command -v apk >/dev/null 2>&1; then
-			apk update </dev/null >/dev/null && apk add $PACKAGES </dev/null || die "apk add failed"
+			apk update </dev/null >/dev/null && apk add $missing </dev/null || die "apk add failed"
 		elif command -v opkg >/dev/null 2>&1; then
-			opkg update </dev/null >/dev/null && opkg install $PACKAGES </dev/null || die "opkg install failed"
+			opkg update </dev/null >/dev/null && opkg install $missing </dev/null || die "opkg install failed"
 		else
 			die "neither apk nor opkg found"
 		fi
