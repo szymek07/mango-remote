@@ -24,6 +24,7 @@ install -D -m 644 openwrt/luci/menu.d/luci-app-mango-remote.json "$R/usr/share/l
 install -D -m 644 openwrt/luci/acl.d/luci-app-mango-remote.json "$R/usr/share/rpcd/acl.d/luci-app-mango-remote.json"
 mkdir -p "$R/www/mango-remote"
 cp openwrt/www/mango-remote/* "$R/www/mango-remote/"
+printf '%s\n' "$V" > "$R/www/mango-remote/VERSION"
 chmod 644 "$R"/www/mango-remote/*
 mkdir -p dist
 rm -f "dist/$P.tar.gz" dist/install.sh dist/SHA256SUMS

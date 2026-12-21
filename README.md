@@ -484,7 +484,8 @@ only, the router runs what was last installed.
 
 A tag `v*` makes GitHub Actions build the router programs with Zig 0.17.1 (static, mipsel), run the band
 plan test and publish a release with `mango-remote-openwrt-mipsel.tar.gz` (the files at their paths on the
-router), `install.sh` and `SHA256SUMS`:
+router, the version in `/usr/share/mango-remote/VERSION` and next to the phone page, whose footer
+shows it), `install.sh` and `SHA256SUMS`:
 
 ```sh
 git tag v0.1.1 && git push origin v0.1.1
