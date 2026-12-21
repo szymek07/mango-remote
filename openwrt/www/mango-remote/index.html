@@ -19,7 +19,7 @@
   Phone page for mango-remote, served by the router's uhttpd at /mango-remote/.
   Talks to rpcd over /ubus (JSON-RPC) with a root session, like LuCI:
   reads /tmp/mango-remote.status, writes /tmp/mango-remote.ctl (power on|power off|unkey|
-  wspr send N K HZ,HZ|wspr cancel), reads and sets the UCI config mango-remote.main.
+  mode NAME|power W|tune HZ|wspr send N K HZ,HZ|wspr cancel), reads and sets the UCI config mango-remote.main.
   Nothing here sends CAT itself.
 -->
 <style>
@@ -176,6 +176,14 @@ input[type=range] { width: 100%; accent-color: var(--accent); min-height: 36px; 
 .bands button { min-height: 36px; padding: 4px; border-radius: 10px; font-size: 15px; }
 .bands button.on { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
 .spots tr.run td { cursor: pointer; user-select: none; }
+/* Mode and Power cards: the radio's setting lit up */
+#modeBtns { grid-template-columns: repeat(5, 1fr); }
+#pwrBtns { grid-template-columns: repeat(6, 1fr); }
+#modeBtns button, #pwrBtns button { padding: 4px 2px; font-variant-numeric: tabular-nums; }
+#pwrBtns button.over:not(.on) { border-style: dashed; color: var(--muted); }
+.cardhead { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.cardhead h2 { margin: 0; }
+.cardhead span { font-weight: 700; font-variant-numeric: tabular-nums; }
 .spots tr.run td::before { content: "▸ "; display: inline-block; width: 1.1em; }
 .spots tr.run.open td::before { content: "▾ "; }
 .spots tr.hid { display: none; }
@@ -224,6 +232,17 @@ input[type=range] { width: 100%; accent-color: var(--accent); min-height: 36px; 
           <button id="atu">Tune</button>
           <button id="unkey" class="danger">Unkey</button>
         </div>
+      </section>
+
+      <section id="modeCard" class="card stack">
+        <div class="cardhead"><h2>Mode</h2><span id="modeNow">…</span></div>
+        <div id="modeBtns" class="bands"></div>
+      </section>
+
+      <section id="powerCard" class="card stack">
+        <div class="cardhead"><h2>Power</h2><span id="pwrNow">…</span></div>
+        <div id="pwrBtns" class="bands"></div>
+        <p id="pwrNote" class="note" style="margin:0" hidden></p>
       </section>
 
       <section id="listenCard" class="card stack" hidden>
@@ -412,8 +431,10 @@ input[type=range] { width: 100%; accent-color: var(--accent); min-height: 36px; 
         </div>
         <div class="grid2">
           <div><label for="c_listen_port">Listen port, 0 = off</label><input id="c_listen_port" type="number" inputmode="numeric" min="0" max="65535" step="1"></div>
-          <div class="switch"><span>Receive audio twice</span><input id="c_audio_twice" type="checkbox"></div>
+          <div><label for="c_rigctld_port">rigctld port, 0 = off</label><input id="c_rigctld_port" type="number" inputmode="numeric" min="0" max="65535" step="1"></div>
         </div>
+        <div class="switch"><span>Receive audio twice</span><input id="c_audio_twice" type="checkbox"></div>
+        <p class="note" style="margin:0">rigctld port: for logging programs such as WaveLogGate (radio type Hamlib, this router's address, this port). They see the frequency, mode and power whoever is connected, and can change frequency and mode – never transmit. No password: keep it inside your network.</p>
         <p class="note" style="margin:0">Scope clock: frames per second the scope reaches; 1.5 MHz loses a frame now and then. RX gain 35 = +23 dB, TX level 37 = 0 dB. The jitter buffer covers WiFi gaps in the transmit audio (TX0; waits as long). Audio twice: as the SCU-LAN10 does, twice the bandwidth, a lost packet costs nothing. <strong>Saving a change here restarts the service</strong>: a connected client is disconnected.</p>
       </section>
 
@@ -582,6 +603,7 @@ function render() {
   if (st.idle_off_s >= 0 && st.power === 'on')
     rows += row('Switches off', 'in ' + mins(Math.round(st.idle_off_s)) + ' unless used', st.idle_off_s < 300 ? 'warn' : '');
   if (st.listeners > 0) rows += row('Listening', st.listeners + ' browser' + (st.listeners > 1 ? 's' : ''));
+  if (st.rigctld_from) rows += row('Logging program', esc(st.rigctld_from) + ' · rigctld port ' + st.rigctld_port);
   if (st.tune_last) rows += row('Tuner', esc(st.tune_last), /^(refused|stopped)|no match/.test(st.tune_last) ? 'warn' : '');
   if (st.keyed && st.keyed !== 'tune') rows += row('SWR', st.swr_last.toFixed(2) + ' (peak ' + st.swr_peak.toFixed(2) + ')', st.swr_last > 2 ? 'warn' : '');
   if (st.last_refusal && st.last_refusal_age_s >= 0 && st.last_refusal_age_s < 900)
@@ -593,6 +615,7 @@ function render() {
   $('atu').disabled = st.power !== 'on' || !!st.keyed || !st.allow_tx;
   $('listenCard').hidden = !st.listen_port;
   renderListen();
+  renderModePower();
   if ($('nameClient')) $('nameClient').onclick = () => nameClient(st.client_mac, st.client_name);
   if ($('capPause')) $('capPause').onclick = capPause;
   if ($('capResume')) $('capResume').onclick = capResume;
@@ -796,6 +819,50 @@ $('steps').addEventListener('click', ev => {
   tuneTo(Math.round(st.freq / 10) / 100 + +b.dataset.step);
 });
 
+/* ---- Mode and Power cards: the radio's setting lit up, a tap changes it (never while transmitting) ---- */
+const POWERS = [5, 10, 25, 50, 75, 100];
+$('modeBtns').innerHTML = SET_MODES.map(m => '<button data-mode="' + m + '">' + m + '</button>').join('');
+$('pwrBtns').innerHTML = POWERS.map(w => '<button data-w="' + w + '">' + w + '</button>').join('');
+/* the lowest power cap (Settings) on the frequency, or null; not while paused */
+function capHere() {
+  if (!st || !st.power_cap || st.power_cap_ok === false || st.power_cap_paused_s > 0 || !st.freq) return null;
+  let cap = null;
+  st.power_cap.split(/\s*,\s*/).forEach(c => {
+    const m = /^(\d+)-(\d+):(\d+)$/.exec(c);
+    if (m && st.freq >= +m[1] && st.freq <= +m[2] && (cap === null || +m[3] < cap)) cap = +m[3];
+  });
+  return cap;
+}
+function renderModePower() {
+  const on = st.power === 'on', busy = !!st.keyed, name = MODE_NAME[st.mode] || '';
+  $('modeNow').textContent = on ? name || '…' : '';
+  $('modeBtns').querySelectorAll('button').forEach(b => { b.classList.toggle('on', on && b.dataset.mode === name); b.disabled = !on || busy; });
+  const w = on && st.pc_w >= 0 ? st.pc_w : null, cap = capHere();
+  $('pwrNow').textContent = w === null ? (on ? '…' : '') : w + ' W';
+  $('pwrBtns').querySelectorAll('button').forEach(b => {
+    b.classList.toggle('on', +b.dataset.w === w); b.classList.toggle('over', cap !== null && +b.dataset.w > cap);
+    b.disabled = !on || busy;
+  });
+  const notes = [];
+  if (w !== null && !POWERS.includes(w)) notes.push('Set at the radio: ' + w + ' W.');
+  if (cap !== null) notes.push('Power limit here: ' + cap + ' W – above it the radio does not key (dashed).');
+  if (busy) notes.push('Changes wait until the transmission ends.');
+  $('pwrNote').hidden = !notes.length; $('pwrNote').textContent = notes.join(' ');
+}
+$('modeBtns').addEventListener('click', ev => {
+  const b = ev.target.closest('button'); if (!b || !st) return;
+  const code = Object.keys(MODE_NAME).find(k => MODE_NAME[k] === b.dataset.mode);
+  st.mode = code; renderModePower(); renderListen();        /* shown at once; the next status confirms it */
+  ctl('mode ' + b.dataset.mode, 'Mode ' + b.dataset.mode);
+});
+$('pwrBtns').addEventListener('click', ev => {
+  const b = ev.target.closest('button'); if (!b || !st) return;
+  const w = +b.dataset.w, cap = capHere();
+  if (cap !== null && w > cap && !confirm(w + ' W is above the ' + cap + ' W limit for this frequency: the radio will not key until you lower it again. Set it anyway?')) return;
+  st.pc_w = w; renderModePower();
+  ctl('power ' + w, 'Power ' + w + ' W');
+});
+
 const OFF_MSG = 'The radio is off. Switch it on first (Radio on, above).';
 async function listenStart() {
   if (location.protocol === 'https:') { toast('Listening works over http:// only (the audio port has no TLS)'); return; }
@@ -885,6 +952,7 @@ async function loadConfig() {
   $('c_tx_prebuffer_ms').value = cfg.tx_prebuffer_ms || '250';
   $('c_scope_div').value = cfg.scope_div || '5';
   $('c_listen_port').value = cfg.listen_port != null ? cfg.listen_port : '50080';
+  $('c_rigctld_port').value = cfg.rigctld_port != null ? cfg.rigctld_port : '4532';
   $('c_audio_twice').checked = cfg.audio_twice === '1';
   $('c_wspr_sched_enabled').checked = cfg.wspr_sched_enabled === '1';
   $('c_wspr_sched_power').checked = cfg.wspr_sched_power === '1';
@@ -1016,6 +1084,9 @@ function problems() {
   if (!(pg >= 0 && pg <= 37)) p.push('TX audio level 0–37.');
   if (!(pb >= 50 && pb <= 1000)) p.push('Jitter buffer 50–1000 ms.');
   if (!(lp >= 0 && lp <= 65535) || lp % 1) p.push('Listen port 0–65535.');
+  const rp = +$('c_rigctld_port').value;
+  if (!(rp >= 0 && rp <= 65535) || rp % 1) p.push('rigctld port 0–65535.');
+  if (rp && rp === lp) p.push('rigctld port and listen port must differ.');
   if ($('c_wspr_sched_enabled').checked && !schedTimes.length) p.push('Schedule: add at least one time.');
   p.push(...capValue().errs);
   const mp = +($('m_port').value || 1883);
@@ -1033,9 +1104,10 @@ const save = () => guarded(async () => {
   const restartValues = {
     radio: $('c_radio').value, baud: $('c_baud').value, capture_gain: String(Math.round(+$('c_capture_gain').value)),
     playback_gain: String(Math.round(+$('c_playback_gain').value)), tx_prebuffer_ms: String(Math.round(+$('c_tx_prebuffer_ms').value)),
-    scope_div: $('c_scope_div').value, listen_port: String(Math.round(+$('c_listen_port').value)), audio_twice: $('c_audio_twice').checked ? '1' : '0',
+    scope_div: $('c_scope_div').value, listen_port: String(Math.round(+$('c_listen_port').value)),
+    rigctld_port: String(Math.round(+$('c_rigctld_port').value)), audio_twice: $('c_audio_twice').checked ? '1' : '0',
   };
-  const RESTART_DEFAULTS = { radio: 'ft710', baud: '', capture_gain: '35', playback_gain: '37', tx_prebuffer_ms: '250', scope_div: '5', listen_port: '50080', audio_twice: '0' };
+  const RESTART_DEFAULTS = { radio: 'ft710', baud: '', capture_gain: '35', playback_gain: '37', tx_prebuffer_ms: '250', scope_div: '5', listen_port: '50080', rigctld_port: '4532', audio_twice: '0' };
   const restarts = Object.keys(restartValues).some(k => restartValues[k] !== String(cfg[k] != null ? cfg[k] : RESTART_DEFAULTS[k]));
   if (restarts && st && st.keyed) { toast('Not saved: the radio is transmitting, and these settings restart the service. Save again when it stops.'); return; }
   /* a restart forgets that the schedule switched the radio on (it would stay on) and drops a queued slot */

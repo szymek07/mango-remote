@@ -24,7 +24,9 @@ Because the router is an ordinary Linux machine, it can do more than the box it 
   before and off after, with a map of who heard it (from wspr.live).
 - Home Assistant over MQTT: power switch, transmit state, beacon controls.
 - Listening to the receiver in the browser on the phone page, with frequency and mode, with or without a
-  client.
+  client; mode and power buttons that light up the radio's setting.
+- A rigctld port for logging programs (WaveLogGate and others): frequency, mode and power whoever holds the
+  one SCU-LAN10 session, never transmitting.
 - Switching the radio off when nobody has used it for a set time, if it was switched on remotely.
 - Open source code that can be read, changed and extended.
 
@@ -96,7 +98,8 @@ On the Mango: `/usr/share/mango-remote/mango-remote`, service `/etc/init.d/mango
 `atu tune` (the radio's tuner on the dial frequency: `AC003;` on the FT-710, which answers `?;` to `AC002;`,
 `AC002;` on the others; band plan and power checked as for a carrier there, the tuner may be off; the end
 read from `RI0;` on the FT-710, `TX;` on the others, the SWR (`RM6;`) at the end shown; no SWR guard while it tunes, the stuck-TX watchdog
-after; stopped after 30 s), `tune HZ`, `mode LSB|USB|CW-U|CW-L|AM|FM|DATA-U|DATA-L|RTTY-L|RTTY-U` (refused while transmitting), `wspr next`, `wspr send N K [HZ,HZ...]` (N transmissions, one in every K-th slot, on these dial frequencies in turn from the first) and `wspr cancel` – the web page cannot send arbitrary CAT. Packages: `kmod-usb-audio kmod-usb-serial-cp210x alsa-utils`.
+after; stopped after 30 s), `tune HZ`, `mode LSB|USB|CW-U|CW-L|AM|FM|DATA-U|DATA-L|RTTY-L|RTTY-U`, `power W` (5–100 W, `PC`; the
+three refused while transmitting), `wspr next`, `wspr send N K [HZ,HZ...]` (N transmissions, one in every K-th slot, on these dial frequencies in turn from the first) and `wspr cancel` – the web page cannot send arbitrary CAT. Packages: `kmod-usb-audio kmod-usb-serial-cp210x alsa-utils`.
 
 Checked against the simulated radio: `TX1;` and `KY` go out only after `AC001;` and are refused on
 `AC000;` or without an answer; `TX0;` after 2 s of client silence; commands queued behind a held-back
@@ -238,13 +241,51 @@ refused while anything transmits. With the radio off it says so (the server answ
   has no TLS, and a page loaded over `https://` may not fetch from it.
 - The receiver is muted while transmitting, so the stream is quiet then.
 
+## Mode and power on the phone page
+
+The Radio tab has a Mode card (LSB, USB, CW-U, CW-L, AM, FM, DATA-U, DATA-L, RTTY-L, RTTY-U) and a Power
+card (5, 10, 25, 50, 75, 100 W). The radio's current mode and power are lit, also when they were changed at
+the radio or by a client; a power the buttons do not have is named ("Set at the radio: 35 W"). A tap sends
+`mode NAME` or `power W` through the control file; both are refused while anything transmits, and the
+buttons are disabled then and with the radio off. With a power cap on the current frequency the buttons
+above it are dashed and the page asks before setting one: setting the power is allowed, keying above the
+cap is not.
+
+## Logging programs (rigctld port)
+
+`rigctld_port` (default 4532, `--rigctld-port`, 0 = off; Settings tab, restarts the service) speaks Hamlib's
+rigctld network protocol, so a logging program sees the radio without an SCU-LAN10 session of its own. The
+one session stays free for POTACAT, WSJT-X through mango-bridge, or Yaesu's programs, and the logging
+program keeps working whoever uses it, or when nobody does. In WaveLogGate: radio type Hamlib, host = the
+router, port 4532. In other programs: Hamlib model 2 (NET rigctl), `<router>:4532`.
+
+- Reads (`f`, `m`, `s`, `i`, `x`, `t`, `l RFPOWER`, `\get_vfo_info`, `\dump_state` for Hamlib 4.7) are
+  answered from what the radio last reported, without CAT of their own: a program polling every second
+  costs the radio nothing. The server keeps it fresh by reading `FA;`, `MD0;` and `PC;` when the radio has
+  not reported them for 2 s while a program uses the port (or someone listens), 5 s otherwise; replies a
+  connected client asks for count, so a client that polls them itself adds no traffic. Nothing is read while
+  anything transmits or the radio is off, and the port then answers `RPRT -5` (timeout) to reads.
+- Sets: frequency (`F`, `I`), mode (`M`, Hamlib's names and the radio's, digital modes such as FT8 as
+  DATA-U, `SSB` as LSB below 10 MHz) and split (`S`). Refused with `RPRT -9` while anything transmits, and
+  logged.
+- It never transmits: `T` (PTT), `L` (levels) and `U` (functions) get `RPRT -11`, raw CAT (`w`) `RPRT -4`,
+  and nothing on this port reaches the keying code.
+- No login, like rigctld: keep the port inside the LAN. The phone page shows which address used it last
+  ("Logging program").
+
+Checked against the simulated radio (`c/test/fake_radio.py`) and with Hamlib 4.7's `rigctl -m 2`: reads,
+sets, `T 1` refused, sets refused during a tune, `RPRT -5` with the radio off, 50 reads without a CAT
+command, and a client session that never receives the server's own reads. Not yet checked with WaveLogGate
+on the Mango.
+
 ## Switching off when unused
 
 `idle_off` (minutes, default 30, 0 = never; the phone page's Settings tab) switches the radio off (`PS0;`) when
 nobody has used it for that long, but only if it was switched on from here: the phone page, Home
 Assistant, the schedule or a client's `PS1;`. A radio switched on at its front panel stays on.
 Use means a connected client, someone listening, a transmission, a beacon series or scheduled slot, or a
-frequency change (also at the front panel: without a client the server reads `FA;` every 10 s). The phone page shows the
+frequency change (also at the front panel: the server reads `FA;` every 5 s, see "Logging programs"). A logging
+program that only reads over the rigctld port does not count; one that changes frequency or mode does. The phone page shows the
 time left. The setting takes effect without a restart.
 
 ## Notes on the hardware

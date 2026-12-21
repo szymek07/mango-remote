@@ -68,6 +68,10 @@
  * the 110.6 s of audio go out through --play-cmd. A client logging in, an unkey
  * from the control file or any guard ends it; the saved settings are put back.
  *
+ * rigctld port (--rigctld-port, see "rigctld port" below): Hamlib's network protocol for
+ * logging programs, answered from the radio state the server keeps (rs, rs_poll). It sets
+ * frequency, mode and split unless something transmits, and never keys.
+ *
  * Build: see Makefile (zig cc, static, mipsel-linux-musleabi for the Mango).
  */
 #define _GNU_SOURCE
@@ -159,6 +163,7 @@ static struct {
     double max_tx, idle_timeout, idle_timeout_tx, swr_max;
     int audio_twice;                    /* every receive audio frame twice, as the unit */
     int listen_port;                    /* 0 = off */
+    int rigctld_port;                   /* rigctld protocol for logging programs; 0 = off */
     const char *listen_auth;            /* checks the page's session for the listen port; "" = no check */
     double idle_off;                    /* minutes; 0 = never */
 } opt = {
@@ -2036,17 +2041,26 @@ static void on_packet(int port, const uint8_t *buf, size_t len, const struct soc
 
 /* ---- radio state seen on the CAT line ---------------------------------------- */
 /* Every reply the radio sends passes here, the client's and the server's own: the
- * frequency and mode for the Listen card, and front-panel tuning for the idle switch-off. */
-static struct { long fa; char md; } rs = { .md = '2' };
+ * frequency, mode and power for the page (Listen, Mode and Power cards) and the rigctld
+ * port, and front-panel tuning for the idle switch-off. t_* is when the radio last
+ * reported each value, q_* when the server last asked for it (rs_poll). */
+static struct {
+    long fa, fb; char md, ft; int pc;
+    double t_fa, t_fb, t_md, t_ft, t_pc, q_fa, q_fb, q_md, q_ft, q_pc;
+} rs = { .md = '2', .ft = '0', .pc = -1 };
 static double idle_since;               /* the radio was last in use then (idle switch-off) */
 
 static void rs_on_reply(const char *r) {
     size_t n = strlen(r);
+    double t = now();
     if (!strncmp(r, "FA", 2) && n >= 11 && isdigit((unsigned char)r[2])) {
         long v = atol(r + 2);
-        if (rs.fa && v != rs.fa) idle_since = now();     /* someone tunes (the front panel, too) */
-        rs.fa = v;
-    } else if (!strncmp(r, "MD0", 3) && n == 5) rs.md = r[3];
+        if (rs.fa && v != rs.fa) idle_since = t;         /* someone tunes (the front panel, too) */
+        rs.fa = v; rs.t_fa = t;
+    } else if (!strncmp(r, "FB", 2) && n >= 11 && isdigit((unsigned char)r[2])) { rs.fb = atol(r + 2); rs.t_fb = t; }
+    else if (!strncmp(r, "MD0", 3) && n == 5) { rs.md = r[3]; rs.t_md = t; }
+    else if (!strncmp(r, "FT", 2) && n == 4 && (r[2] == '0' || r[2] == '1')) { rs.ft = r[2]; rs.t_ft = t; }
+    else if (!strncmp(r, "PC", 2) && n >= 5 && isdigit((unsigned char)r[2])) { rs.pc = atoi(r + 2); rs.t_pc = t; }
 }
 
 static int radio_on(double t) {
@@ -2262,6 +2276,249 @@ static void lis_tick(double t) {
     for (int i = 0; i < nlis; i++) if (!lis[i].streaming && t - lis[i].t0 > 5) { lis_close(i, "no request"); i--; }
 }
 
+/* ---- rigctld port: the radio for logging programs ------------------------------- */
+/* --rigctld-port speaks Hamlib's rigctld network protocol, so that a logging program
+ * (WaveLogGate, or anything set to Hamlib model 2, "NET rigctl") sees the radio's
+ * frequency, mode and power whoever holds the one SCU-LAN10 session, or with none.
+ * Reads come from what the radio last reported (rs, kept fresh by rs_poll and by
+ * every reply a client asks for): no extra CAT per read, so a program polling every
+ * second costs the radio nothing. Sets (frequency, mode, split) go to the radio
+ * unless something transmits. It never keys: PTT, levels and functions are refused,
+ * and nothing here reaches the keying code. No login: for the LAN only.
+ * WaveLogGate opens a connection per command, so connections are not logged. */
+#define RIG_MAX 8
+static int rig_lfd = -1, rig_port;
+static struct { int fd; char in[256]; size_t n; double t; char ip[16]; } rig[RIG_MAX];
+static int nrig;
+static double rig_used_t;               /* last command on the port */
+static char rig_ip[16];                 /* where it came from */
+
+static int rig_active(double t) { return rig_used_t > 0 && t - rig_used_t < 30; }
+
+#define RIG_VFO_INFO 1                  /* \get_vfo_info: has no one-letter form (w is raw CAT, refused) */
+/* Hamlib's error codes, as rigctld reports them */
+enum { RIG_EINVAL = -1, RIG_ENIMPL = -4, RIG_ETIMEOUT = -5, RIG_ERJCTED = -9, RIG_ENAVAIL = -11 };
+
+/* FT-710 mode codes (MD0x), Hamlib's names for them, passband reported in Hz */
+static const struct { char md; const char *name; int width; } RIG_MODES[] = {
+    { '1', "LSB", 3000 }, { '2', "USB", 3000 }, { '3', "CW", 500 }, { '4', "FM", 9000 }, { '5', "AM", 9000 },
+    { '6', "RTTY", 3000 }, { '7', "CWR", 500 }, { '8', "PKTLSB", 3000 }, { '9', "RTTYR", 3000 },
+    { 'A', "PKTFM", 9000 }, { 'B', "FM", 9000 }, { 'C', "PKTUSB", 3000 }, { 'D', "AM", 9000 },
+    { 'E', "PSK", 500 }, { 'F', "PKTFM", 9000 },
+};
+/* names a program may send to set a mode: Hamlib's, the radio's, and digital modes */
+static const struct { const char *name; char md; } RIG_SET_MODES[] = {
+    { "LSB", '1' }, { "USB", '2' }, { "CW", '3' }, { "FM", '4' }, { "AM", '5' }, { "RTTY", '6' }, { "CWR", '7' },
+    { "PKTLSB", '8' }, { "RTTYR", '9' }, { "PKTFM", 'A' }, { "PKTUSB", 'C' }, { "PSK", 'E' },
+    { "CW-U", '3' }, { "CW-L", '7' }, { "CWL", '7' }, { "RTTY-L", '6' }, { "RTTY-U", '9' }, { "RTTY-R", '9' },
+    { "DATA-U", 'C' }, { "DATA-L", '8' }, { "DATA", 'C' }, { "DIGI", 'C' }, { "DIGITAL", 'C' }, { "PKT", 'C' },
+    { "FT8", 'C' }, { "FT4", 'C' }, { "JT65", 'C' }, { "JT9", 'C' }, { "JS8", 'C' }, { "WSPR", 'C' }, { "Q65", 'C' },
+    { "MSK144", 'C' }, { "FST4", 'C' }, { "FST4W", 'C' }, { "MFSK", 'C' }, { "OLIVIA", 'C' },
+    { "PSK31", 'E' }, { "PSK63", 'E' }, { "BPSK31", 'E' },
+};
+#define RIG_MODE_MASK "0x1dbf"          /* AM CW USB LSB RTTY FM CWR RTTYR PKTLSB PKTUSB PKTFM */
+/* What Hamlib's network backend (rigctl -m 2) reads first. Hamlib 4.7 wants the newer
+ * key=value part ending in "done"; ptt_type 0 tells programs there is no PTT here. */
+static const char RIG_DUMP_STATE[] = "1\n2\n0\n"
+    "30000.000000 75000000.000000 " RIG_MODE_MASK " -1 -1 0x3 0x1\n0 0 0 0 0 0 0\n"
+    "1800000.000000 54000000.000000 " RIG_MODE_MASK " 5000 100000 0x3 0x1\n0 0 0 0 0 0 0\n"
+    RIG_MODE_MASK " 10\n0 0\n" RIG_MODE_MASK " 3000\n0 0\n"
+    "9999\n9999\n0\n0\n10 20 \n6 12 18 \n0x0\n0x0\n0x1000\n0x0\n0x0\n0x0\n"
+    "vfo_ops=0x0\nptt_type=0x0\ntargetable_vfo=0x0\nhas_set_vfo=1\nhas_get_vfo=1\nhas_set_freq=1\nhas_get_freq=1\n"
+    "has_set_conf=0\nhas_get_conf=0\nhas_power2mW=1\nhas_mW2power=0\ntimeout=0\nrig_model=1049\ndone\n";
+
+static void rig_open_listener(void) {
+    if (opt.rigctld_port <= 0 || (rig_lfd = tcp_listen(opt.rigctld_port, "rigctld")) < 0) return;
+    rig_port = opt.rigctld_port;
+    LOG("rigctld port %s:%d: frequency, mode and power for logging programs (Hamlib NET rigctl), never keys",
+        opt.bind, rig_port);
+}
+
+static void rig_close(int i) {
+    close(rig[i].fd);
+    rig[i] = rig[--nrig];
+}
+
+static void rig_accept(void) {
+    struct sockaddr_in from; socklen_t fl = sizeof from;
+    int fd = accept4(rig_lfd, (struct sockaddr *)&from, &fl, SOCK_NONBLOCK | SOCK_CLOEXEC);
+    if (fd < 0) return;
+    if (nrig >= RIG_MAX) { close(fd); return; }
+    int one = 1; setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    memset(&rig[nrig], 0, sizeof rig[nrig]);
+    rig[nrig].fd = fd; rig[nrig].t = now();
+    snprintf(rig[nrig].ip, sizeof rig[nrig].ip, "%s", inet_ntoa(from.sin_addr));
+    nrig++;
+}
+
+/* The radio's state can be trusted: CAT there, radio on, a frequency read lately.
+ * While something transmits rs_poll asks nothing, and nothing changes either. */
+static int rig_fresh(double t) {
+    return cat_fd >= 0 && radio_on(t) && rs.t_fa > 0 && (tx_busy() || t - rs.t_fa < 20);
+}
+
+static int rig_rprt(char *out, size_t n, int code) { return snprintf(out, n, "RPRT %d\n", code); }
+
+static int rig_mode_reply(char *out, size_t n, char md) {
+    for (size_t k = 0; k < sizeof RIG_MODES / sizeof RIG_MODES[0]; k++)
+        if (RIG_MODES[k].md == md) return snprintf(out, n, "%s\n%d\n", RIG_MODES[k].name, RIG_MODES[k].width);
+    return rig_rprt(out, n, RIG_ETIMEOUT);
+}
+
+/* A set: frequency (F, I), mode (M), split (S). Refused while anything transmits. */
+static int rig_set(int i, char c, char **a, int na, char *out, size_t n) {
+    double t = now();
+    if (na < 1) return rig_rprt(out, n, RIG_EINVAL);
+    if (c == 'M' && !strcmp(a[0], "?"))
+        return snprintf(out, n, "AM CW USB LSB RTTY FM CWR RTTYR PKTLSB PKTUSB PKTFM\nRPRT 0\n");
+    if (c == 'V') return rig_rprt(out, n, !strcasecmp(a[0], "VFOA") || !strcasecmp(a[0], "Main") || !strcasecmp(a[0], "currVFO") ? 0 : RIG_ENAVAIL);
+    if (cat_fd < 0 || !radio_on(t)) return rig_rprt(out, n, RIG_ETIMEOUT);
+    char b[24] = "";
+    if (c == 'F' || c == 'I') {
+        char *e; double hz = strtod(a[0], &e);
+        if (e == a[0] || !(hz >= 30000 && hz <= 75000000)) return rig_rprt(out, n, RIG_EINVAL);
+        long v = lround(hz);
+        snprintf(b, sizeof b, "%s%09ld;", c == 'F' ? "FA" : "FB", v);
+    } else if (c == 'S') {
+        snprintf(b, sizeof b, "FT%c;", a[0][0] == '1' ? '1' : '0');
+    } else if (c == 'M') {
+        char md = 0;
+        if (!strcasecmp(a[0], "SSB")) md = rs.fa && rs.fa < 10000000 ? '1' : '2';
+        for (size_t k = 0; !md && k < sizeof RIG_SET_MODES / sizeof RIG_SET_MODES[0]; k++)
+            if (!strcasecmp(a[0], RIG_SET_MODES[k].name)) md = RIG_SET_MODES[k].md;
+        if (!md) return rig_rprt(out, n, RIG_EINVAL);
+        snprintf(b, sizeof b, "MD0%c;", md);
+    }
+    if (tx_busy()) {
+        note_refusal("rigctld %s: %c %s refused while transmitting", rig[i].ip, c, a[0]);
+        return rig_rprt(out, n, RIG_ERJCTED);
+    }
+    LOG("rigctld %s: %c %s (%s)", rig[i].ip, c, a[0], b);
+    cat_write(b);
+    /* shown at once; the next read from the radio confirms it */
+    if (c == 'F') { rs.fa = atol(b + 2); rs.t_fa = t; }
+    else if (c == 'I') { rs.fb = atol(b + 2); rs.t_fb = t; }
+    else if (c == 'S') { rs.ft = b[2]; rs.t_ft = t; }
+    else { rs.md = b[3]; rs.t_md = t; }
+    idle_since = t;                     /* a change counts as use (reads do not) */
+    return rig_rprt(out, n, 0);
+}
+
+/* One command line; the reply goes to out. Returns 1 to close the connection. */
+static int rig_command(int i, char *line, char *out, size_t n) {
+    static const struct { const char *l; char s; } LONG[] = {
+        { "get_freq", 'f' }, { "set_freq", 'F' }, { "get_mode", 'm' }, { "set_mode", 'M' }, { "get_vfo", 'v' },
+        { "set_vfo", 'V' }, { "get_split_vfo", 's' }, { "set_split_vfo", 'S' }, { "get_split_freq", 'i' },
+        { "set_split_freq", 'I' }, { "get_split_mode", 'x' }, { "get_ptt", 't' }, { "set_ptt", 'T' },
+        { "get_vfo_info", RIG_VFO_INFO }, { "get_level", 'l' }, { "set_level", 'L' }, { "get_func", 'u' }, { "set_func", 'U' }, { "quit", 'q' },
+    };
+    char *a[8]; int na = 0;
+    for (char *s = strtok(line, " \t"); s && na < 8; s = strtok(NULL, " \t")) a[na++] = s;
+    out[0] = 0;
+    if (!na) return 0;
+    double t = now();
+    rig_used_t = t;
+    if (strcmp(rig_ip, rig[i].ip)) {    /* a program from another computer: once in the log */
+        snprintf(rig_ip, sizeof rig_ip, "%s", rig[i].ip);
+        LOG("rigctld: commands from %s", rig_ip);
+    }
+    char *cmd = a[0], c;
+    if (cmd[0] == '+' || cmd[0] == ';' || cmd[0] == '|' || cmd[0] == ',') { rig_rprt(out, n, RIG_ENIMPL); return 0; }   /* extended replies */
+    if (cmd[0] == '\\') {
+        const char *l = cmd + 1;
+        if (!strcmp(l, "dump_state")) { snprintf(out, n, "%s", RIG_DUMP_STATE); return 0; }
+        if (!strcmp(l, "chk_vfo")) { snprintf(out, n, "0\n"); return 0; }
+        /* Hamlib 4.7 asks this before every set_mode and waits for a number: not locked */
+        if (!strcmp(l, "get_lock_mode")) { snprintf(out, n, "0\nRPRT 0\n"); return 0; }
+        if (!strcmp(l, "get_powerstat")) { snprintf(out, n, "%d\n", radio_on(t) ? 1 : 0); return 0; }
+        if (!strcmp(l, "power2mW")) {           /* the FT-710's 100 W */
+            char *e; double v = na > 1 ? strtod(a[1], &e) : -1;
+            if (na < 2 || e == a[1] || v < 0 || v > 1) rig_rprt(out, n, RIG_EINVAL);
+            else snprintf(out, n, "%ld\n", lround(v * 100000));
+            return 0;
+        }
+        c = 0;
+        for (size_t k = 0; k < sizeof LONG / sizeof LONG[0]; k++) if (!strcmp(l, LONG[k].l)) c = LONG[k].s;
+        if (!c) { rig_rprt(out, n, RIG_ENIMPL); return 0; }
+    } else {
+        if (cmd[1]) { rig_rprt(out, n, RIG_ENIMPL); return 0; }
+        c = cmd[0];
+    }
+    switch (c) {
+    case 'q': case 'Q': return 1;
+    case 'F': case 'I': case 'M': case 'S': case 'V': rig_set(i, c, a + 1, na - 1, out, n); return 0;
+    case 'T': case 'L': case 'U': rig_rprt(out, n, RIG_ENAVAIL); return 0;   /* never keys, changes nothing else */
+    case 'v': snprintf(out, n, "VFOA\n"); return 0;
+    case 'u': snprintf(out, n, "0\n"); return 0;
+    case 't': snprintf(out, n, "%d\n", keyed_at > 0 || t < cw_watch_until || tune_at > 0 ? 1 : 0); return 0;
+    }
+    if (!rig_fresh(t)) { rig_rprt(out, n, RIG_ETIMEOUT); return 0; }   /* radio off or not answering */
+    switch (c) {
+    case 'f': snprintf(out, n, "%ld\n", rs.fa); break;
+    case 'i': snprintf(out, n, "%ld\n", rs.ft == '1' && rs.fb ? rs.fb : rs.fa); break;
+    case 'm': case 'x': rig_mode_reply(out, n, rs.md); break;
+    case 's': snprintf(out, n, rs.ft == '1' ? "1\nVFOB\n" : "0\nVFOA\n"); break;
+    case RIG_VFO_INFO: {                /* frequency, mode, width, split, satmode */
+        const char *name = "USB"; int width = 3000;
+        for (size_t k = 0; k < sizeof RIG_MODES / sizeof RIG_MODES[0]; k++)
+            if (RIG_MODES[k].md == rs.md) { name = RIG_MODES[k].name; width = RIG_MODES[k].width; }
+        snprintf(out, n, "%ld\n%s\n%d\n%d\n0\n", rs.fa, name, width, rs.ft == '1');
+        break;
+    }
+    case 'l':
+        if (na < 2 || strcasecmp(a[1], "RFPOWER")) rig_rprt(out, n, RIG_ENAVAIL);
+        else if (rs.pc < 0) rig_rprt(out, n, RIG_ETIMEOUT);
+        else snprintf(out, n, "%.6f\n", rs.pc / 100.0);
+        break;
+    default: rig_rprt(out, n, RIG_ENIMPL);
+    }
+    return 0;
+}
+
+static void rig_readable(int i) {
+    ssize_t r = recv(rig[i].fd, rig[i].in + rig[i].n, sizeof rig[i].in - 1 - rig[i].n, 0);
+    if (r == 0 || (r < 0 && errno != EAGAIN && errno != EINTR)) { rig_close(i); return; }
+    if (r < 0) return;
+    rig[i].n += (size_t)r; rig[i].in[rig[i].n] = 0; rig[i].t = now();
+    char *nl;
+    while ((nl = strchr(rig[i].in, '\n'))) {
+        *nl = 0;
+        char line[256]; snprintf(line, sizeof line, "%s", rig[i].in);
+        line[strcspn(line, "\r")] = 0;
+        size_t used = (size_t)(nl + 1 - rig[i].in);
+        memmove(rig[i].in, nl + 1, rig[i].n - used + 1);
+        rig[i].n -= used;
+        char out[sizeof RIG_DUMP_STATE + 64];
+        int quit = rig_command(i, line, out, sizeof out);
+        size_t k = strlen(out);
+        if (k && send(rig[i].fd, out, k, MSG_NOSIGNAL | MSG_DONTWAIT) != (ssize_t)k) quit = 1;   /* a few bytes: a full buffer means a dead peer */
+        if (quit) { rig_close(i); return; }
+    }
+    if (rig[i].n >= sizeof rig[i].in - 1) rig_close(i);  /* a line this long is no rigctld command */
+}
+
+/* Connections idle for 10 min are closed (a program that went away without closing). */
+static void rig_tick(double t) {
+    for (int i = 0; i < nrig; i++) if (t - rig[i].t > 600) { rig_close(i); i--; }
+}
+
+/* Keep rs fresh for the page and the rigctld port: FA, MD0 and PC, each when the
+ * radio has not reported it for a while (a client's own polling counts, so a client
+ * that reads them itself adds no traffic). Every 2 s while a logging program uses the
+ * rigctld port or someone listens, else every 5 s; nothing while anything transmits
+ * or the radio is off. FB only while split is on. */
+static void rs_poll(double t) {
+    if (cat_fd < 0 || tx_busy() || !radio_on(t)) return;
+    double want = rig_active(t) || nlisten ? 2.0 : 5.0;
+#define RS_ASK(tt, qq, cmd, every) if (t - (tt) >= (every) && t - (qq) >= (every)) { (qq) = t; own_query(cmd); }
+    RS_ASK(rs.t_fa, rs.q_fa, "FA;", want);
+    RS_ASK(rs.t_md, rs.q_md, "MD0;", want);
+    RS_ASK(rs.t_pc, rs.q_pc, "PC;", want);
+    RS_ASK(rs.t_ft, rs.q_ft, "FT;", 3 * want);
+    if (rs.ft == '1') RS_ASK(rs.t_fb, rs.q_fb, "FB;", want);
+#undef RS_ASK
+}
+
 /* ---- status file and control FIFO (for the LuCI page) ---------------------- */
 static void json_str(FILE *f, const char *s) {
     fputc('"', f);
@@ -2311,9 +2568,12 @@ static void write_status(double t, double started) {
             last_refusal_t > 0 ? t - last_refusal_t : -1, st.cat_in, st.cat_out, st.audio_out, st.tx_audio,
             st.tx_dropped, st.blocked, st.scope_out, st.swr_trips, st.stuck, st.scope_skips, st.scope_resyncs);
     fseek(f, -2, SEEK_CUR);                          /* reopen the object */
-    fprintf(f, ",\"freq\":%ld,\"mode\":\"%c\",\"listen_port\":%d,\"listeners\":%d,\"idle_off_min\":%g,"
+    fprintf(f, ",\"freq\":%ld,\"mode\":\"%c\",\"pc_w\":%d,\"split\":%s,\"rigctld_port\":%d,\"rigctld_from\":",
+            rs.fa, rs.md, rs.pc, rs.ft == '1' ? "true" : "false", rig_lfd >= 0 ? rig_port : 0);
+    json_str(f, rig_active(t) ? rig_ip : "");
+    fprintf(f, ",\"listen_port\":%d,\"listeners\":%d,\"idle_off_min\":%g,"
             "\"switched_on_here\":%s,\"idle_off_s\":%.0f",
-            rs.fa, rs.md, lis_lfd >= 0 ? opt.listen_port : 0, nlisten, opt.idle_off,
+            lis_lfd >= 0 ? opt.listen_port : 0, nlisten, opt.idle_off,
             remote_on ? "true" : "false",
             opt.idle_off > 0 && remote_on ? fmax(0, opt.idle_off * 60 - (t - idle_since)) : -1);
     {
@@ -2402,6 +2662,20 @@ static void on_ctl_readable(void) {
             }
             if (b[0] && tx_busy()) note_refusal("control: %s refused while transmitting", line);
             else if (b[0]) { LOG("control: %s (%s)", line, b); cat_write(b); idle_since = now(); }
+        } else if (!strncmp(line, "power ", 6) && isdigit((unsigned char)line[6])) {
+            /* the Power card: the radio's power setting (PC), 5..100 W on the FT-710. Never
+             * while anything transmits (the caps are checked against what goes out); a
+             * setting above the band plan or a power cap is allowed here, keying then is not. */
+            char *e; long w = strtol(line + 6, &e, 10);
+            if (*e || w < 5 || w > 100) LOG("control: power W, 5..100");
+            else if (tx_busy()) note_refusal("control: %s refused while transmitting", line);
+            else if (cat_fd < 0 || !radio_on(now())) note_refusal("control: %s refused, the radio is off", line);
+            else {
+                char b[16]; snprintf(b, sizeof b, "PC%03ld;", w);
+                LOG("control: power %ld W (%s)", w, b);
+                cat_write(b);
+                rs.pc = (int)w; rs.t_pc = now(); idle_since = now();
+            }
         } else if (!strcmp(line, "atu tune")) {
             /* the tuner on the dial frequency: AC003; on the FT-710 (it answers ?; to
              * AC002;), AC002; on the others, as Yaesu's software does */
@@ -2630,6 +2904,7 @@ static void usage(void) {
         "               [--power-cap Hz-Hz:W[,Hz-Hz:W...] (the station's own power limits, e.g. 28000000-29700000:5)]\n"
         "               [--listen-port N (receive audio for the page, 0 = off)] [--audio-twice]\n"
         "               [--listen-auth CMD (%%s = session; \"\" = no check)]\n"
+        "               [--rigctld-port N (Hamlib rigctld protocol for logging programs, never keys; 0 = off)]\n"
         "               [--no-scope] [-v]\n");
     exit(2);
 }
@@ -2681,6 +2956,7 @@ int main(int argc, char **argv) {
         else if (ARG("--config")) opt.config_file = argv[++i];           /* key=value, re-read when it changes */
         else if (ARG("--listen-port")) opt.listen_port = atoi(argv[++i]);
         else if (ARG("--listen-auth")) opt.listen_auth = argv[++i];
+        else if (ARG("--rigctld-port")) opt.rigctld_port = atoi(argv[++i]);
         else if (!strcmp(a, "--allow-tx")) opt.allow_tx = 1;
         else if (!strcmp(a, "--no-scope")) opt.no_scope = 1;
         else if (!strcmp(a, "-v")) opt.verbose = 1;
@@ -2713,6 +2989,7 @@ int main(int argc, char **argv) {
         opt.cat, opt.baud, opt.allow_tx ? "TX ALLOWED" : "receive only");
     apply_settings();
     lis_open_listener();
+    rig_open_listener();
 
     double last_serial_try = 0, last_stats = now(), started = now(), last_status = 0, last_ctl = 0, bg_poll_t = 0;
     ctl_open();
@@ -2721,13 +2998,16 @@ int main(int argc, char **argv) {
         double t = now();
         if (cat_fd < 0 && t - last_serial_try > 0.5) { last_serial_try = t; serial_ensure(); }
 
-        struct pollfd pf[NPORTS + 3 + LISTEN_MAX]; int np = 0, cat_i = -1, rec_i = -1, lisl_i = -1, lis_i0;
+        struct pollfd pf[NPORTS + 4 + LISTEN_MAX + RIG_MAX]; int np = 0, cat_i = -1, rec_i = -1, lisl_i = -1, lis_i0, rigl_i = -1, rig_i0;
         for (int i = 0; i < NPORTS; i++) pf[np++] = (struct pollfd){ .fd = socks[i], .events = POLLIN };
         if (cat_fd >= 0) { cat_i = np; pf[np++] = (struct pollfd){ .fd = cat_fd, .events = POLLIN }; }
         if (rec_fd >= 0) { rec_i = np; pf[np++] = (struct pollfd){ .fd = rec_fd, .events = POLLIN }; }
         if (lis_lfd >= 0) { lisl_i = np; pf[np++] = (struct pollfd){ .fd = lis_lfd, .events = POLLIN }; }
         int nlis0 = nlis;
         lis_i0 = np; for (int i = 0; i < nlis0; i++) pf[np++] = (struct pollfd){ .fd = lis[i].fd, .events = POLLIN };
+        if (rig_lfd >= 0) { rigl_i = np; pf[np++] = (struct pollfd){ .fd = rig_lfd, .events = POLLIN }; }
+        int nrig0 = nrig;
+        rig_i0 = np; for (int i = 0; i < nrig0; i++) pf[np++] = (struct pollfd){ .fd = rig[i].fd, .events = POLLIN };
         int r = poll(pf, (nfds_t)np, 100);
         if (r < 0 && errno != EINTR) { LOG("poll: %s", strerror(errno)); break; }
         if (r > 0) {
@@ -2741,6 +3021,8 @@ int main(int argc, char **argv) {
             /* from the last down: closing one moves the last entry into its place */
             for (int i = nlis0 - 1; i >= 0; i--) if (i < nlis && pf[lis_i0 + i].fd == lis[i].fd && (pf[lis_i0 + i].revents & (POLLIN | POLLHUP | POLLERR))) lis_readable(i);
             if (lisl_i >= 0 && (pf[lisl_i].revents & POLLIN)) lis_accept();
+            for (int i = nrig0 - 1; i >= 0; i--) if (i < nrig && pf[rig_i0 + i].fd == rig[i].fd && (pf[rig_i0 + i].revents & (POLLIN | POLLHUP | POLLERR))) rig_readable(i);
+            if (rigl_i >= 0 && (pf[rigl_i].revents & POLLIN)) rig_accept();
         }
 
         t = now();
@@ -2759,14 +3041,10 @@ int main(int argc, char **argv) {
             bi_forced_off = 0;
         }
         bin_resend_tick(t); open_wait_tick(t);
-        if (t - last_status >= 1.0) { last_status = t; config_check(); idle_tick(t); lis_tick(t); baud_tick(t); write_status(t, started); }
-        /* without a client (it reads them itself): FA and MD0 every 10 s, every 2 s while
-         * someone listens, for the Listen card and so that front-panel tuning counts as
-         * use (idle switch-off) */
-        if (t - bg_poll_t >= (nlisten ? 2.0 : 10.0) && !client_on && cat_fd >= 0 && !tx_busy()) {
-            bg_poll_t = t;
-            if (radio_on(t)) { own_query("FA;"); own_query("MD0;"); }
-        }
+        if (t - last_status >= 1.0) { last_status = t; config_check(); idle_tick(t); lis_tick(t); baud_tick(t); rig_tick(t); write_status(t, started); }
+        /* frequency, mode and power for the page and the rigctld port, and so that
+         * front-panel tuning counts as use (idle switch-off) */
+        if (t - bg_poll_t >= 0.5) { bg_poll_t = t; rs_poll(t); }
         if (client_on && !client_mac[0] && t - client_mac_try >= 1.0 && t - session_start < 20) client_identify();
         if (!client_on && cat_fd >= 0 && keyed_at <= 0 && !pending_key[0] && wspr_state == W_IDLE &&
             !delayed_unkey[0] && t - ps_query_t >= 3.0) { ps_query_t = t; own_query("PS;"); }
