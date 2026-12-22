@@ -114,7 +114,7 @@ button.small { min-height: 36px; padding: 6px 12px; }
 .status { min-height: 32px; padding: 4px 12px; border-radius: 99px; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 48vw; }
 .status.on-air { background: var(--bad); border-color: var(--bad); color: #fff; }
 .status.rx { color: var(--ok); } .status.off { color: var(--muted); } .status.problem { color: var(--bad); }
-/* tabs: a bottom bar on phones, a segmented row above the left column on a desktop */
+/* tabs: a bottom bar on phones, a segmented row at the top on a desktop */
 #tabs {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; display: grid; grid-template-columns: repeat(4, 1fr);
   background: var(--card); border-top: 1px solid var(--line); padding: 6px 8px max(6px, env(safe-area-inset-bottom));
@@ -124,6 +124,11 @@ button.small { min-height: 36px; padding: 6px 12px; }
 body.app { padding-bottom: 96px; }
 .panel { display: none; }
 .panel.active { display: block; }
+/* two-column tabs (Radio, WSPR): one column on a phone in the order below, two side by side on a desktop */
+.panel.cols.active { display: flex; flex-direction: column; }
+.panel.cols > .col { display: contents; }
+#radioCard { order: 1; } #listenCard { order: 2; } #powerCard { order: 3; } #bandCard { order: 4; }
+#modeCard { order: 5; } #rxCard { order: 6; } #txCard { order: 7; }
 #saveBar {
   position: fixed; left: 12px; right: 12px; bottom: calc(68px + env(safe-area-inset-bottom)); z-index: 21; max-width: 536px; margin: 0 auto;
   display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 14px; border-radius: 14px;
@@ -141,11 +146,11 @@ body:has(#saveBar:not([hidden])) #footer { padding-bottom: 96px; }
   body.app { padding-bottom: 32px; }
   main { max-width: 1240px; }
   #login { max-width: 420px; margin: 40px auto; }
-  #app { display: grid; gap: 0 16px; align-items: start; grid-template-columns: minmax(360px, 440px) minmax(0, 1fr); grid-template-rows: auto 1fr; }
-  #tabs { position: static; grid-column: 1; grid-template-columns: repeat(3, 1fr); border: 1px solid var(--line); border-radius: 14px; padding: 4px; margin-bottom: 12px; }
-  #tabs button[data-tab="spots"] { display: none; }
-  .panel { grid-column: 1; }
-  .panel[data-panel="spots"] { display: block; grid-column: 2; grid-row: 1 / span 2; }
+  #tabs { position: static; max-width: 560px; border: 1px solid var(--line); border-radius: 14px; padding: 4px; margin-bottom: 12px; }
+  .panel { max-width: 560px; }
+  .panel.cols { max-width: none; }
+  .panel.cols.active { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 16px; align-items: start; }
+  .panel.cols > .col { display: block; min-width: 0; }
   #saveBar { left: auto; right: 24px; bottom: 24px; width: 420px; }
   #toast { bottom: 24px; }
   #map { height: 480px; }
@@ -232,164 +237,171 @@ input[type=range] { width: 100%; accent-color: var(--accent); min-height: 36px; 
   <div id="app" hidden>
     <nav id="tabs" aria-label="sections">
       <button data-tab="radio">Radio</button>
-      <button data-tab="spots">Spots</button>
+      <button data-tab="wspr">WSPR</button>
       <button data-tab="sched">Schedule</button>
       <button data-tab="settings">Settings</button>
     </nav>
 
-    <!-- ===== Radio: state, power, tune, unkey, send WSPR now ===== -->
-    <div class="panel" data-panel="radio">
-      <section class="card">
-        <h2>Radio</h2>
-        <div id="txState" class="big">…</div>
-        <div id="txBarWrap" class="bar" hidden><i id="txBar"></i></div>
-        <div id="statusRows" style="margin-top:8px"></div>
-        <div class="grid3" style="margin-top:12px">
-          <button id="pwr">Radio on</button>
-          <button id="atu">Tune</button>
-          <button id="unkey" class="danger">Unkey</button>
-        </div>
-      </section>
-
-      <section id="modeCard" class="card stack">
-        <div class="cardhead"><h2>Mode</h2><span id="modeNow">…</span></div>
-        <div id="modeBtns" class="bands"></div>
-      </section>
-
-      <section id="powerCard" class="card stack">
-        <div class="cardhead"><h2>Power</h2><span id="pwrNow">…</span></div>
-        <div id="pwrBtns" class="bands"></div>
-        <p id="pwrNote" class="note" style="margin:0" hidden></p>
-      </section>
-
-      <section id="rxCard" class="card stack" hidden>
-        <div class="cardhead"><h2>Receiver</h2><span id="rxcNow"></span></div>
-        <div class="rxslider"><label for="rxAf">AF gain (radio speaker)</label><output id="rxAfOut"></output>
-          <input id="rxAf" type="range" min="0" max="255" step="1" data-rx="af"></div>
-        <div class="rxslider"><label for="rxRf">RF gain</label><output id="rxRfOut"></output>
-          <input id="rxRf" type="range" min="0" max="255" step="1" data-rx="rf"></div>
-        <div class="rxpair">
-          <div class="rxgroup"><label>Preamp</label><div id="rxAmp" class="bands"></div></div>
-          <div class="rxgroup"><label>Attenuator</label><div id="rxAtt" class="bands"></div></div>
-        </div>
-        <div class="rxgroup"><label>AGC</label><div id="rxAgc" class="bands"></div></div>
-        <div class="rxgroup"><label>Filters</label><div id="rxToggles" class="bands"></div></div>
-        <div class="rxslider" id="rxNblRow"><label for="rxNbl">NB level</label><output id="rxNblOut"></output>
-          <input id="rxNbl" type="range" min="0" max="10" step="1" data-rx="nbl"></div>
-        <div class="rxslider" id="rxDnrlRow"><label for="rxDnrl">DNR level</label><output id="rxDnrlOut"></output>
-          <input id="rxDnrl" type="range" min="1" max="15" step="1" data-rx="dnrl"></div>
-        <div class="rxslider" id="rxNotchfRow"><label for="rxNotchf">Notch frequency</label><output id="rxNotchfOut"></output>
-          <input id="rxNotchf" type="range" min="1" max="320" step="1" data-rx="notchf"></div>
-        <div class="rxslider" id="rxContfRow"><label for="rxContf">Contour frequency</label><output id="rxContfOut"></output>
-          <input id="rxContf" type="range" min="10" max="3200" step="10" data-rx="contf"></div>
-        <div class="rxslider" id="rxApffRow"><label for="rxApff">APF offset</label><output id="rxApffOut"></output>
-          <input id="rxApff" type="range" min="0" max="50" step="1" data-rx="apff"></div>
-        <div class="rxslider" id="rxWidthRow"><label for="rxWidth">Width</label><output id="rxWidthOut"></output>
-          <input id="rxWidth" type="range" min="0" max="23" step="1" data-rx="width"></div>
-        <div class="rxslider"><label for="rxShift">IF shift</label>
-          <span><output id="rxShiftOut"></output> <button class="zero" id="rxShift0" type="button">0</button></span>
-          <input id="rxShift" type="range" min="-1200" max="1200" step="20" data-rx="shift"></div>
-        <div class="rxslider"><label for="rxSql">Squelch</label><output id="rxSqlOut"></output>
-          <input id="rxSql" type="range" min="0" max="100" step="1" data-rx="sql"></div>
-        <p id="rxNote" class="note" style="margin:0" hidden></p>
-      </section>
-
-      <section id="txCard" class="card stack" hidden>
-        <div class="cardhead"><h2>Transmit</h2><span></span></div>
-        <div class="rxslider"><label for="txMic">MIC gain</label><output id="txMicOut"></output>
-          <input id="txMic" type="range" min="0" max="100" step="1" data-rx="mic"></div>
-        <div class="rxgroup"><div id="txToggles" class="bands"></div></div>
-        <div class="rxslider" id="txProclRow"><label for="txProcl">Processor level</label><output id="txProclOut"></output>
-          <input id="txProcl" type="range" min="0" max="100" step="1" data-rx="procl"></div>
-        <div class="rxslider" id="txMonlRow"><label for="txMonl">Monitor level</label><output id="txMonlOut"></output>
-          <input id="txMonl" type="range" min="0" max="100" step="1" data-rx="monl"></div>
-        <div class="rxslider" id="txKsRow"><label for="txKs">Keyer speed</label><output id="txKsOut"></output>
-          <input id="txKs" type="range" min="4" max="60" step="1" data-rx="ks"></div>
-        <p id="txNote" class="note" style="margin:0" hidden></p>
-      </section>
-
-      <section id="listenCard" class="card stack" hidden>
-        <h2>Listen</h2>
-        <div id="rxNow" class="rxnow">…</div>
-        <div class="listenrow">
-          <button id="listen" class="primary">Listen</button>
-          <div class="vol">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4z" fill="currentColor"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg>
-            <input id="vol" type="range" min="0" max="200" value="100" aria-label="Volume">
+    <!-- ===== Radio: state, listen and receiver on the left; power, band, mode and transmit on the right ===== -->
+    <div class="panel cols" data-panel="radio">
+      <div class="col">
+        <section id="radioCard" class="card">
+          <h2>Radio</h2>
+          <div id="txState" class="big">…</div>
+          <div id="txBarWrap" class="bar" hidden><i id="txBar"></i></div>
+          <div id="statusRows" style="margin-top:8px"></div>
+          <div class="grid3" style="margin-top:12px">
+            <button id="pwr">Radio on</button>
+            <button id="atu">Tune</button>
+            <button id="unkey" class="danger">Unkey</button>
           </div>
-        </div>
-        <div id="tuneBox" class="stack" hidden>
-          <div id="lBands" class="bands"></div>
-          <div class="grid2">
-            <div><label for="lMode">Mode</label><select id="lMode"></select></div>
-            <div><label for="lFreq">Frequency (kHz)</label><input id="lFreq" type="number" inputmode="decimal" step="0.01" min="30" max="75000" enterkeyhint="go"></div>
-          </div>
-          <div>
-            <label id="stepLabel">Step (kHz)</label>
-            <div class="grid4" id="steps"></div>
-          </div>
-        </div>
-        <p id="listenInfo" class="note" style="margin:0">The receiver in this browser, 8 kHz, about half a second behind.</p>
-      </section>
-
-      <section class="card stack">
-        <h2>Send WSPR now</h2>
-        <div id="beaconInfo"></div>
-        <div>
-          <label>Bands – in turn, starting with the first; tune the tuner once on each</label>
-          <div id="bands" class="bands"></div>
-          <p id="extraFreqs" class="note" hidden></p>
-        </div>
-        <div class="grid2">
-          <div>
-            <label>Transmissions</label>
-            <div class="stepper">
-              <button id="nMinus" aria-label="fewer">−</button>
-              <output id="nOut">1</output>
-              <button id="nPlus" aria-label="more">+</button>
+        </section>
+        <section id="listenCard" class="card stack" hidden>
+          <h2>Listen</h2>
+          <div id="rxNow" class="rxnow">…</div>
+          <div class="listenrow">
+            <button id="listen" class="primary">Listen</button>
+            <div class="vol">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4z" fill="currentColor"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg>
+              <input id="vol" type="range" min="0" max="200" value="100" aria-label="Volume">
             </div>
           </div>
-          <div>
-            <label for="every">One every</label>
-            <select id="every">
-              <option value="1">2 min</option>
-              <option value="2">4 min</option>
-              <option value="3">6 min</option>
-              <option value="5">10 min</option>
-            </select>
+          <div id="tuneBox" class="stack" hidden>
+            <div id="lBands" class="bands"></div>
+            <div class="grid2">
+              <div><label for="lMode">Mode</label><select id="lMode"></select></div>
+              <div><label for="lFreq">Frequency (kHz)</label><input id="lFreq" type="number" inputmode="decimal" step="0.01" min="30" max="75000" enterkeyhint="go"></div>
+            </div>
+            <div>
+              <label id="stepLabel">Step (kHz)</label>
+              <div class="grid4" id="steps"></div>
+            </div>
           </div>
-        </div>
-        <div class="switch"><span>Switch the radio off afterwards</span><input id="offAfter" type="checkbox"></div>
-        <p id="plan" class="note" style="margin:0"></p>
-        <div class="grid2">
-          <button id="send" class="primary">Send</button>
-          <button id="stop">Stop</button>
-        </div>
-        <p id="nextSched" class="note" style="margin:0"></p>
-      </section>
+          <p id="listenInfo" class="note" style="margin:0">The receiver in this browser, 8 kHz, about half a second behind.</p>
+        </section>
+        <section id="rxCard" class="card stack" hidden>
+          <div class="cardhead"><h2>Receiver</h2><span id="rxcNow"></span></div>
+          <div class="rxslider"><label for="rxAf">AF gain (radio speaker)</label><output id="rxAfOut"></output>
+            <input id="rxAf" type="range" min="0" max="255" step="1" data-rx="af"></div>
+          <div class="rxslider"><label for="rxRf">RF gain</label><output id="rxRfOut"></output>
+            <input id="rxRf" type="range" min="0" max="255" step="1" data-rx="rf"></div>
+          <div class="rxpair">
+            <div class="rxgroup"><label>Preamp</label><div id="rxAmp" class="bands"></div></div>
+            <div class="rxgroup"><label>Attenuator</label><div id="rxAtt" class="bands"></div></div>
+          </div>
+          <div class="rxgroup"><label>AGC</label><div id="rxAgc" class="bands"></div></div>
+          <div class="rxgroup"><label>Filters</label><div id="rxToggles" class="bands"></div></div>
+          <div class="rxslider" id="rxNblRow"><label for="rxNbl">NB level</label><output id="rxNblOut"></output>
+            <input id="rxNbl" type="range" min="0" max="10" step="1" data-rx="nbl"></div>
+          <div class="rxslider" id="rxDnrlRow"><label for="rxDnrl">DNR level</label><output id="rxDnrlOut"></output>
+            <input id="rxDnrl" type="range" min="1" max="15" step="1" data-rx="dnrl"></div>
+          <div class="rxslider" id="rxNotchfRow"><label for="rxNotchf">Notch frequency</label><output id="rxNotchfOut"></output>
+            <input id="rxNotchf" type="range" min="1" max="320" step="1" data-rx="notchf"></div>
+          <div class="rxslider" id="rxContfRow"><label for="rxContf">Contour frequency</label><output id="rxContfOut"></output>
+            <input id="rxContf" type="range" min="10" max="3200" step="10" data-rx="contf"></div>
+          <div class="rxslider" id="rxApffRow"><label for="rxApff">APF offset</label><output id="rxApffOut"></output>
+            <input id="rxApff" type="range" min="0" max="50" step="1" data-rx="apff"></div>
+          <div class="rxslider" id="rxWidthRow"><label for="rxWidth">Width</label><output id="rxWidthOut"></output>
+            <input id="rxWidth" type="range" min="0" max="23" step="1" data-rx="width"></div>
+          <div class="rxslider"><label for="rxShift">IF shift</label>
+            <span><output id="rxShiftOut"></output> <button class="zero" id="rxShift0" type="button">0</button></span>
+            <input id="rxShift" type="range" min="-1200" max="1200" step="20" data-rx="shift"></div>
+          <div class="rxslider"><label for="rxSql">Squelch</label><output id="rxSqlOut"></output>
+            <input id="rxSql" type="range" min="0" max="100" step="1" data-rx="sql"></div>
+          <p id="rxNote" class="note" style="margin:0" hidden></p>
+        </section>
+      </div>
+      <div class="col">
+        <section id="powerCard" class="card stack">
+          <div class="cardhead"><h2>Power</h2><span id="pwrNow">…</span></div>
+          <div id="pwrBtns" class="bands"></div>
+          <p id="pwrNote" class="note" style="margin:0" hidden></p>
+        </section>
+        <section id="bandCard" class="card stack">
+          <div class="cardhead"><h2>Band</h2><span id="bandNow">…</span></div>
+          <div id="bandBtns" class="bands"></div>
+          <p class="note" style="margin:0">The radio's band stack: it comes back on its last frequency and mode on that band.</p>
+        </section>
+        <section id="modeCard" class="card stack">
+          <div class="cardhead"><h2>Mode</h2><span id="modeNow">…</span></div>
+          <div id="modeBtns" class="bands"></div>
+        </section>
+        <section id="txCard" class="card stack" hidden>
+          <div class="cardhead"><h2>Transmit</h2><span></span></div>
+          <div class="rxslider"><label for="txMic">MIC gain</label><output id="txMicOut"></output>
+            <input id="txMic" type="range" min="0" max="100" step="1" data-rx="mic"></div>
+          <div class="rxgroup"><div id="txToggles" class="bands"></div></div>
+          <div class="rxslider" id="txProclRow"><label for="txProcl">Processor level</label><output id="txProclOut"></output>
+            <input id="txProcl" type="range" min="0" max="100" step="1" data-rx="procl"></div>
+          <div class="rxslider" id="txMonlRow"><label for="txMonl">Monitor level</label><output id="txMonlOut"></output>
+            <input id="txMonl" type="range" min="0" max="100" step="1" data-rx="monl"></div>
+          <div class="rxslider" id="txKsRow"><label for="txKs">Keyer speed</label><output id="txKsOut"></output>
+            <input id="txKs" type="range" min="4" max="60" step="1" data-rx="ks"></div>
+          <p id="txNote" class="note" style="margin:0" hidden></p>
+        </section>
+      </div>
     </div>
 
-    <!-- ===== Spots: heard by (always visible on the right on a desktop) ===== -->
-    <div class="panel" data-panel="spots">
-      <section class="card stack">
-        <h2>Heard by</h2>
-        <div class="grid2">
-          <select id="period" aria-label="period">
-            <option value="last">Last transmission</option>
-            <option value="2">Last 2 hours</option>
-            <option value="24" selected>Last 24 hours</option>
-            <option value="168">Last 7 days</option>
-          </select>
-          <button id="spotsLoad">Refresh</button>
-        </div>
-        <div id="spotsSummary" class="note" style="margin:0"></div>
-        <div id="bandStats"></div>
-        <div id="rxBanner" class="rxbanner" hidden></div>
-        <div id="map" hidden></div>
-        <div id="spotsList"></div>
-        <p class="note">Spots from wspr.live; receivers upload them 2–5 min after a transmission.</p>
-        <a id="spots" class="btn" style="width:100%" target="_blank" rel="noopener">Raw data on wspr.live</a>
-      </section>
+    <!-- ===== WSPR: send now on the left, heard by on the right ===== -->
+    <div class="panel cols" data-panel="wspr">
+      <div class="col">
+        <section class="card stack">
+          <h2>Send WSPR now</h2>
+          <div id="beaconInfo"></div>
+          <div>
+            <label>Bands – in turn, starting with the first; tune the tuner once on each</label>
+            <div id="bands" class="bands"></div>
+            <p id="extraFreqs" class="note" hidden></p>
+          </div>
+          <div class="grid2">
+            <div>
+              <label>Transmissions</label>
+              <div class="stepper">
+                <button id="nMinus" aria-label="fewer">−</button>
+                <output id="nOut">1</output>
+                <button id="nPlus" aria-label="more">+</button>
+              </div>
+            </div>
+            <div>
+              <label for="every">One every</label>
+              <select id="every">
+                <option value="1">2 min</option>
+                <option value="2">4 min</option>
+                <option value="3">6 min</option>
+                <option value="5">10 min</option>
+              </select>
+            </div>
+          </div>
+          <div class="switch"><span>Switch the radio off afterwards</span><input id="offAfter" type="checkbox"></div>
+          <p id="plan" class="note" style="margin:0"></p>
+          <div class="grid2">
+            <button id="send" class="primary">Send</button>
+            <button id="stop">Stop</button>
+          </div>
+          <p id="nextSched" class="note" style="margin:0"></p>
+        </section>
+      </div>
+      <div class="col">
+        <section class="card stack">
+          <h2>Heard by</h2>
+          <div class="grid2">
+            <select id="period" aria-label="period">
+              <option value="last">Last transmission</option>
+              <option value="2">Last 2 hours</option>
+              <option value="24" selected>Last 24 hours</option>
+              <option value="168">Last 7 days</option>
+            </select>
+            <button id="spotsLoad">Refresh</button>
+          </div>
+          <div id="spotsSummary" class="note" style="margin:0"></div>
+          <div id="bandStats"></div>
+          <div id="rxBanner" class="rxbanner" hidden></div>
+          <div id="map" hidden></div>
+          <div id="spotsList"></div>
+          <p class="note">Spots from wspr.live; receivers upload them 2–5 min after a transmission.</p>
+          <a id="spots" class="btn" style="width:100%" target="_blank" rel="noopener">Raw data on wspr.live</a>
+        </section>
+      </div>
     </div>
 
     <!-- ===== Schedule ===== -->
@@ -898,6 +910,21 @@ $('steps').addEventListener('click', ev => {
 /* ---- Mode and Power cards: the radio's setting lit up, a tap changes it (never while transmitting) ---- */
 const POWERS = [5, 10, 25, 50, 75, 100];
 $('modeBtns').innerHTML = SET_MODES.map(m => '<button data-mode="' + m + '">' + m + '</button>').join('');
+/* Band card: the radio's band stack ("band NAME", BS); the band shown from the frequency */
+const BANDS_BS = [['160', 1800000, 2000000], ['80', 3500000, 4000000], ['60', 5250000, 5450000], ['40', 7000000, 7300000],
+  ['30', 10100000, 10150000], ['20', 14000000, 14350000], ['17', 18068000, 18168000], ['15', 21000000, 21450000],
+  ['12', 24890000, 24990000], ['10', 28000000, 29700000], ['6', 50000000, 54000000]];
+$('bandBtns').innerHTML = BANDS_BS.map(([b]) => '<button data-band="' + b + '">' + b + ' m</button>').join('');
+function renderBand() {
+  const on = st.power === 'on', busy = !!st.keyed;
+  const cur = on && st.freq ? (BANDS_BS.find(([, lo, hi]) => st.freq >= lo && st.freq <= hi) || [null])[0] : null;
+  $('bandNow').textContent = on ? (cur ? cur + ' m' : st.freq ? 'outside the bands' : '…') : '';
+  $('bandBtns').querySelectorAll('button').forEach(b => { b.classList.toggle('on', b.dataset.band === cur); b.disabled = !on || busy; });
+}
+$('bandBtns').addEventListener('click', ev => {
+  const b = ev.target.closest('button'); if (!b || !st) return;
+  ctl('band ' + b.dataset.band, 'Band ' + b.dataset.band + ' m');
+});
 $('pwrBtns').innerHTML = POWERS.map(w => '<button data-w="' + w + '">' + w + '</button>').join('');
 /* the lowest power cap (Settings) on the frequency, or null; not while paused */
 function capHere() {
@@ -910,6 +937,7 @@ function capHere() {
   return cap;
 }
 function renderModePower() {
+  renderBand();
   const on = st.power === 'on', busy = !!st.keyed, name = MODE_NAME[st.mode] || '';
   $('modeNow').textContent = on ? name || '…' : '';
   $('modeBtns').querySelectorAll('button').forEach(b => { b.classList.toggle('on', on && b.dataset.mode === name); b.disabled = !on || busy; });
@@ -1600,12 +1628,12 @@ setInterval(() => {                         /* new spots trickle in: refresh eve
 const desktop = matchMedia('(min-width: 900px)');
 let tab = 'radio'; try { tab = localStorage.getItem('mango-remote-tab') || 'radio'; } catch (e) {}
 function showTab(t) {
-  if (desktop.matches && t === 'spots') t = 'radio';            /* spots stay on the right */
+  if (!document.querySelector('.panel[data-panel="' + t + '"]')) t = t === 'spots' ? 'wspr' : 'radio';   /* a tab of an older page */
   tab = t;
   try { localStorage.setItem('mango-remote-tab', t); } catch (e) {}
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === t));
   document.querySelectorAll('.panel').forEach(p => p.classList.toggle('active', p.dataset.panel === t));
-  if (t === 'spots' || desktop.matches) setTimeout(fitMap, 50);
+  if (t === 'wspr') setTimeout(fitMap, 50);
   if (!desktop.matches) window.scrollTo(0, 0);
 }
 document.querySelectorAll('#tabs button').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));

@@ -69,7 +69,7 @@ last 24 hours:
 
 <p>
 <img src="docs/phone-radio.png" width="300" alt="Phone page, Radio tab">
-<img src="docs/phone-spots.png" width="300" alt="Phone page, Spots tab">
+<img src="docs/phone-spots.png" width="300" alt="Phone page, heard by (WSPR tab)">
 </p>
 
 Parts:
@@ -81,8 +81,9 @@ Parts:
 - `openwrt/luci/` – a LuCI entry (Services → Radio remote) that links to the phone page, where everything
   is. `openwrt/deploy.sh <router>` installs server, service, config and pages.
 - `openwrt/www/mango-remote/` – a phone page at `http://<router>/mango-remote/` (icon, web app manifest for the
-  home screen). Tabs Radio / Spots / Schedule / Settings (bottom bar on a phone; on a desktop the spots stay
-  on the right), the radio state in the header on every tab, one save bar that appears only with unsaved
+  home screen). Tabs Radio / WSPR / Schedule / Settings (bottom bar on a phone, a row at the top on a desktop;
+  Radio and WSPR in two columns on a desktop: Radio, Listen and Receiver left, Power, Band, Mode and
+  Transmit right; WSPR has "Send WSPR now" left and "Heard by" right), the version in the footer, the radio state in the header on every tab, one save bar that appears only with unsaved
   changes. Contents: status, radio on/off, unkey, a series of N beacon transmissions (one every 2/4/6/10 min)
   on the bands picked there, in turn from the first (`wspr send N K HZ,HZ`; no restart), "heard by" (receivers as list and
   map, a table per band – transmissions heard, spots, spots per transmission, receivers, farthest, best
@@ -286,17 +287,18 @@ refused while anything transmits. With the radio off it says so (the server answ
 
 ## Mode and power on the phone page
 
-The Radio tab has a Mode card (LSB, USB, CW-U, CW-L, AM, FM, DATA-U, DATA-L, RTTY-L, RTTY-U) and a Power
-card (5, 10, 25, 50, 75, 100 W). The radio's current mode and power are lit, also when they were changed at
+The Radio tab has a Power card (5, 10, 25, 50, 75, 100 W), a Band card (160–6 m: `band NAME`, the radio's
+band stack, so it comes back on its last frequency and mode there; the band lit from the frequency) and a
+Mode card (LSB, USB, CW-U, CW-L, AM, FM, DATA-U, DATA-L, RTTY-L, RTTY-U). The radio's current mode and power are lit, also when they were changed at
 the radio or by a client; a power the buttons do not have is named ("Set at the radio: 35 W"). A tap sends
-`mode NAME` or `power W` through the control file; both are refused while anything transmits, and the
+`mode NAME`, `band NAME` or `power W` through the control file; all are refused while anything transmits, and the
 buttons are disabled then and with the radio off. With a power cap on the current frequency the buttons
 above it are dashed and the page asks before setting one: setting the power is allowed, keying above the
 cap is not.
 
 ## Receiver card on the phone page
 
-Below Mode and Power, the Radio tab has the radio's receive controls, the current setting lit or on the
+Below Listen (on a desktop the left column), the Radio tab has the radio's receive controls, the current setting lit or on the
 slider: AF gain (the radio's speaker, not the audio on the network), RF gain, preamp (IPO, AMP 1, AMP 2),
 attenuator (off, 6, 12, 18 dB), AGC (off, fast, mid, slow, auto; the speed auto chose is named), NB, DNR,
 DNF, manual notch, narrow, contour and APF (on and off; NB level, DNR level, the notch and contour
@@ -334,7 +336,7 @@ another, 0.4 s apart: the control file is replaced on every write.
 
 ### Transmit card
 
-Below the Receiver card: MIC gain, speech processor (on and off, its level while on), monitor (on and off,
+Below the Mode card (on a phone below the Receiver card): MIC gain, speech processor (on and off, its level while on), monitor (on and off,
 its level while on) and, in CW, the keyer speed. A change writes `txc NAME VALUE`:
 
 | NAME | VALUE | CAT |
