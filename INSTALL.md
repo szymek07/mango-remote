@@ -261,7 +261,7 @@ ssh root@ROUTER 'logread -e mango-remote | tail'
 
 ## Optional
 
-- **WSPR beacon and schedule:** Settings and Schedule tabs on the phone page. You need your callsign
+- **WSPR beacon and schedule:** Settings tab (WSPR beacon) and WSPR tab (Schedule) on the phone page. You need your callsign
   and locator, the tuner tuned once on each beacon frequency, and DATA MOD SOURCE = USB. See the README.
 - **Home Assistant:** fill in the MQTT card on the Settings tab (broker, user, password). The radio
   appears through MQTT discovery as a device with a power switch and sensors.

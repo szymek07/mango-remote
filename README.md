@@ -81,9 +81,10 @@ Parts:
 - `openwrt/luci/` – a LuCI entry (Services → Radio remote) that links to the phone page, where everything
   is. `openwrt/deploy.sh <router>` installs server, service, config and pages.
 - `openwrt/www/mango-remote/` – a phone page at `http://<router>/mango-remote/` (icon, web app manifest for the
-  home screen). Tabs Radio / WSPR / Schedule / Settings (bottom bar on a phone, a row at the top on a desktop;
-  Radio and WSPR in two columns on a desktop: Radio, Listen and Receiver left, Power, Band, Mode and
-  Transmit right; WSPR has "Send WSPR now" left and "Heard by" right), the version in the footer, the radio state in the header on every tab, one save bar that appears only with unsaved
+  home screen). Tabs Radio / WSPR / Settings (bottom bar on a phone, a row at the top on a desktop; two columns
+  on a desktop: Radio, Listen and Receiver left, Power, Band, Mode and Transmit right; WSPR has "Send WSPR
+  now" and Schedule left, "Heard by" right; Settings has Station, WSPR beacon and Home Assistant left,
+  Radio and audio and the log right), the version in the footer, the radio state in the header on every tab, one save bar that appears only with unsaved
   changes. Contents: status, radio on/off, unkey, a series of N beacon transmissions (one every 2/4/6/10 min)
   on the bands picked there, in turn from the first (`wspr send N K HZ,HZ`; no restart), "heard by" (receivers as list and
   map, a table per band – transmissions heard, spots, spots per transmission, receivers, farthest, best

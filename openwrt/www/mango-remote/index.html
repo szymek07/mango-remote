@@ -116,7 +116,7 @@ button.small { min-height: 36px; padding: 6px 12px; }
 .status.rx { color: var(--ok); } .status.off { color: var(--muted); } .status.problem { color: var(--bad); }
 /* tabs: a bottom bar on phones, a segmented row at the top on a desktop */
 #tabs {
-  position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; display: grid; grid-template-columns: repeat(4, 1fr);
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; display: grid; grid-template-columns: repeat(3, 1fr);
   background: var(--card); border-top: 1px solid var(--line); padding: 6px 8px max(6px, env(safe-area-inset-bottom));
 }
 #tabs button { border: 0; background: none; min-height: 40px; color: var(--muted); font-size: 15px; border-radius: 10px; }
@@ -238,7 +238,6 @@ input[type=range] { width: 100%; accent-color: var(--accent); min-height: 36px; 
     <nav id="tabs" aria-label="sections">
       <button data-tab="radio">Radio</button>
       <button data-tab="wspr">WSPR</button>
-      <button data-tab="sched">Schedule</button>
       <button data-tab="settings">Settings</button>
     </nav>
 
@@ -342,7 +341,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); min-height: 36px; 
       </div>
     </div>
 
-    <!-- ===== WSPR: send now on the left, heard by on the right ===== -->
+    <!-- ===== WSPR: send now and schedule on the left, heard by on the right ===== -->
     <div class="panel cols" data-panel="wspr">
       <div class="col">
         <section class="card stack">
@@ -380,6 +379,36 @@ input[type=range] { width: 100%; accent-color: var(--accent); min-height: 36px; 
           </div>
           <p id="nextSched" class="note" style="margin:0"></p>
         </section>
+        <div data-panel="sched">
+          <section class="card stack">
+            <h2>Schedule</h2>
+            <div id="schedInfo" class="note" style="margin:0"></div>
+            <div class="switch"><span>Schedule on</span><input id="c_wspr_sched_enabled" type="checkbox"></div>
+            <div class="switch"><span>Switch the radio on before, off after</span><input id="c_wspr_sched_power" type="checkbox"></div>
+            <div>
+              <label>Times (local, even minutes – WSPR slots); one transmission each</label>
+              <div id="schedTimes" class="times"></div>
+            </div>
+            <div class="grid3">
+              <div><label for="sMin">Every hour at</label><select id="sMin"></select></div>
+              <div><label for="sFrom">from</label><select id="sFrom"></select></div>
+              <div><label for="sTo">to</label><select id="sTo"></select></div>
+            </div>
+            <div class="grid2">
+              <button id="sFill">Set these times</button>
+              <button id="sClear">Clear all</button>
+            </div>
+            <div class="grid2">
+              <input id="sOne" type="time" step="120" aria-label="one time">
+              <button id="sAdd">Add time</button>
+            </div>
+            <div>
+              <label>Bands – in turn, one per time; none = the default bands (Settings)</label>
+              <div id="schedBands" class="bands"></div>
+            </div>
+            <p class="note" style="margin:0">“On before, off after”: the radio is switched on 90 s before when it is off, and off again after the slot – only if the schedule switched it on and no client connected meanwhile.</p>
+          </section>
+        </div>
       </div>
       <div class="col">
         <section class="card stack">
@@ -404,137 +433,105 @@ input[type=range] { width: 100%; accent-color: var(--accent); min-height: 36px; 
       </div>
     </div>
 
-    <!-- ===== Schedule ===== -->
-    <div class="panel" data-panel="sched">
-      <section class="card stack">
-        <h2>Schedule</h2>
-        <div id="schedInfo" class="note" style="margin:0"></div>
-        <div class="switch"><span>Schedule on</span><input id="c_wspr_sched_enabled" type="checkbox"></div>
-        <div class="switch"><span>Switch the radio on before, off after</span><input id="c_wspr_sched_power" type="checkbox"></div>
-        <div>
-          <label>Times (local, even minutes – WSPR slots); one transmission each</label>
-          <div id="schedTimes" class="times"></div>
-        </div>
-        <div class="grid3">
-          <div><label for="sMin">Every hour at</label><select id="sMin"></select></div>
-          <div><label for="sFrom">from</label><select id="sFrom"></select></div>
-          <div><label for="sTo">to</label><select id="sTo"></select></div>
-        </div>
-        <div class="grid2">
-          <button id="sFill">Set these times</button>
-          <button id="sClear">Clear all</button>
-        </div>
-        <div class="grid2">
-          <input id="sOne" type="time" step="120" aria-label="one time">
-          <button id="sAdd">Add time</button>
-        </div>
-        <div>
-          <label>Bands – in turn, one per time; none = the default bands (Settings)</label>
-          <div id="schedBands" class="bands"></div>
-        </div>
-        <p class="note" style="margin:0">“On before, off after”: the radio is switched on 90 s before when it is off, and off again after the slot – only if the schedule switched it on and no client connected meanwhile.</p>
-      </section>
-    </div>
-
     <!-- ===== Settings ===== -->
-    <div class="panel" data-panel="settings">
-      <section class="card stack">
-        <h2>Station</h2>
-        <div class="switch"><span>Transmitting allowed</span><input id="c_allow_tx" type="checkbox"></div>
-        <div class="grid2">
-          <div><label for="c_swr_max">SWR limit</label><input id="c_swr_max" type="number" inputmode="decimal" min="0" max="10" step="0.1"></div>
-          <div><label for="c_max_tx">Longest PTT (s)</label><input id="c_max_tx" type="number" inputmode="numeric" min="10" max="600" step="1"></div>
-        </div>
-        <div><label for="c_idle_off">Switch the radio off after (min) unused, 0 = never</label><input id="c_idle_off" type="number" inputmode="numeric" min="0" max="1440" step="1"></div>
-        <p class="note" style="margin:0">Only a radio switched on from here (this page, Home Assistant, the schedule or a client); one switched on at the radio stays on. Unused: no client, nobody listening, no transmission, no frequency change.</p>
-        <div><label for="c_band_plan">Band plan – checked before every key-down</label><select id="c_band_plan">
-          <option value="de-a">Germany, class A (AFuV Anlage 1)</option>
-          <option value="us-e">USA, Amateur Extra (FCC Part 97)</option>
-          <option value="us-a">USA, Advanced (FCC Part 97)</option>
-          <option value="us-g">USA, General (FCC Part 97)</option>
-          <option value="us-t">USA, Technician (FCC Part 97)</option>
-          <option value="none">No check</option>
-        </select></div>
-        <div>
-          <label>Power limits for your equipment</label>
-          <div id="capRows" class="stack"></div>
-          <button type="button" id="capAdd" class="small" style="margin-top:8px">+ Add a limit</button>
-          <div id="capPauseBox" class="switch" style="margin-top:8px" hidden><span id="capPauseText"></span><button type="button" id="capPauseBtn" class="small"></button></div>
-          <input id="c_power_cap" type="hidden">
-        </div>
-        <p class="note" style="margin:0">For equipment that cannot take the radio's full power, e.g. a transverter on 10 m that takes 5 W. Above the limit the radio does not key; turned up while transmitting, it unkeys within a second. Applies on top of the band plan.</p>
-      </section>
-
-      <section class="card stack">
-        <h2>WSPR beacon</h2>
-        <div class="switch"><span>Beacon on</span><input id="c_wspr_enabled" type="checkbox"></div>
-        <div class="grid2">
-          <div><label for="c_wspr_call">Callsign</label><input id="c_wspr_call" type="text" autocapitalize="characters" autocomplete="off" spellcheck="false"></div>
-          <div><label for="c_wspr_locator">Locator</label><input id="c_wspr_locator" type="text" autocapitalize="characters" autocomplete="off" spellcheck="false"></div>
-        </div>
-        <div class="grid2">
-          <div><label for="c_wspr_power">Power (W)</label><input id="c_wspr_power" type="number" inputmode="numeric" min="5" max="100" step="1"></div>
-          <div><label for="c_wspr_share">Automatic share (%)</label><input id="c_wspr_share" type="number" inputmode="numeric" min="0" max="100" step="1"></div>
-        </div>
-        <div>
-          <label>Default bands – automatic mode, the schedule without own bands, and the first choice on a new phone</label>
-          <div id="defBands" class="bands"></div>
-        </div>
-        <p class="note" style="margin:0">Automatic share 0 % = only when you press Send or by schedule.</p>
-      </section>
-
-      <section class="card stack">
-        <h2>Radio and audio</h2>
-        <div class="grid2">
-          <div><label for="c_radio">Transceiver</label><select id="c_radio">
-            <option value="ft710">FT-710</option><option value="ftdx10">FTDX10</option><option value="ftdx101">FTDX101D / MP</option>
+    <div class="panel cols" data-panel="settings">
+      <div class="col">
+        <section class="card stack">
+          <h2>Station</h2>
+          <div class="switch"><span>Transmitting allowed</span><input id="c_allow_tx" type="checkbox"></div>
+          <div class="grid2">
+            <div><label for="c_swr_max">SWR limit</label><input id="c_swr_max" type="number" inputmode="decimal" min="0" max="10" step="0.1"></div>
+            <div><label for="c_max_tx">Longest PTT (s)</label><input id="c_max_tx" type="number" inputmode="numeric" min="10" max="600" step="1"></div>
+          </div>
+          <div><label for="c_idle_off">Switch the radio off after (min) unused, 0 = never</label><input id="c_idle_off" type="number" inputmode="numeric" min="0" max="1440" step="1"></div>
+          <p class="note" style="margin:0">Only a radio switched on from here (this page, Home Assistant, the schedule or a client); one switched on at the radio stays on. Unused: no client, nobody listening, no transmission, no frequency change.</p>
+          <div><label for="c_band_plan">Band plan – checked before every key-down</label><select id="c_band_plan">
+            <option value="de-a">Germany, class A (AFuV Anlage 1)</option>
+            <option value="us-e">USA, Amateur Extra (FCC Part 97)</option>
+            <option value="us-a">USA, Advanced (FCC Part 97)</option>
+            <option value="us-g">USA, General (FCC Part 97)</option>
+            <option value="us-t">USA, Technician (FCC Part 97)</option>
+            <option value="none">No check</option>
           </select></div>
-          <div><label for="c_baud">CAT baud rate</label><select id="c_baud">
-            <option value="">By transceiver</option><option>4800</option><option>9600</option><option>19200</option><option>38400</option><option>115200</option>
-          </select></div>
-        </div>
-        <p class="note" style="margin:0">The same as the radio's CAT-1 RATE (OPERATION SETTING, GENERAL). By transceiver: FT-710 115200, FTDX10/FTDX101 38400, as in Yaesu's SCU-LAN10 setup. A radio that answers at another rate is found and named in the log.</p>
-        <div class="grid2">
-          <div><label for="c_capture_gain">RX audio gain (0–35)</label><input id="c_capture_gain" type="number" inputmode="numeric" min="0" max="35" step="1"></div>
-          <div><label for="c_playback_gain">TX audio level (0–37)</label><input id="c_playback_gain" type="number" inputmode="numeric" min="0" max="37" step="1"></div>
-        </div>
-        <div class="grid2">
-          <div><label for="c_tx_prebuffer_ms">TX jitter buffer (ms)</label><input id="c_tx_prebuffer_ms" type="number" inputmode="numeric" min="50" max="1000" step="10"></div>
-          <div><label for="c_scope_div">Band scope clock</label><select id="c_scope_div">
-            <option value="6">375 kHz · 8/s</option><option value="5">750 kHz · 15/s</option><option value="4">1.5 MHz · 15/s</option>
-          </select></div>
-        </div>
-        <div class="grid2">
-          <div><label for="c_listen_port">Listen port, 0 = off</label><input id="c_listen_port" type="number" inputmode="numeric" min="0" max="65535" step="1"></div>
-          <div><label for="c_rigctld_port">rigctld port, 0 = off</label><input id="c_rigctld_port" type="number" inputmode="numeric" min="0" max="65535" step="1"></div>
-        </div>
-        <div class="switch"><span>Receive audio twice</span><input id="c_audio_twice" type="checkbox"></div>
-        <p class="note" style="margin:0">rigctld port: for logging programs such as WaveLogGate (radio type Hamlib, this router's address, this port). They see the frequency, mode and power whoever is connected, and can change frequency and mode – never transmit. No password: keep it inside your network.</p>
-        <p class="note" style="margin:0">Scope clock: frames per second the scope reaches; 1.5 MHz loses a frame now and then. RX gain 35 = +23 dB, TX level 37 = 0 dB. The jitter buffer covers WiFi gaps in the transmit audio (TX0; waits as long). Audio twice: as the SCU-LAN10 does, twice the bandwidth, a lost packet costs nothing. <strong>Saving a change here restarts the service</strong>: a connected client is disconnected.</p>
-      </section>
-
-      <section class="card stack">
-        <h2>Home Assistant (MQTT)</h2>
-        <div id="mqttInfo" class="note" style="margin:0"></div>
-        <div class="switch"><span>Connect to the broker</span><input id="m_enabled" type="checkbox"></div>
-        <div class="grid2">
-          <div><label for="m_host">Broker</label><input id="m_host" type="text" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="host or address"></div>
-          <div><label for="m_port">Port</label><input id="m_port" type="number" inputmode="numeric" min="1" max="65535" placeholder="1883"></div>
-        </div>
-        <div class="grid2">
-          <div><label for="m_user">User</label><input id="m_user" type="text" autocomplete="off" spellcheck="false" autocapitalize="none"></div>
-          <div><label for="m_password">Password</label><input id="m_password" type="password" autocomplete="new-password" placeholder="unchanged"></div>
-        </div>
-        <div><label for="m_topic">Topic / device id</label><input id="m_topic" type="text" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="ft710"></div>
-        <p class="note" style="margin:0">Home Assistant finds the radio by MQTT discovery (power, on air, SWR, beacon, unkey and WSPR buttons) – it can do what this page can, nothing more.</p>
-      </section>
-      <p class="note">Station, beacon, schedule and MQTT settings take effect without a restart; a connected client stays connected and a running series goes on. Switching transmitting off ends any transmission.</p>
-
-      <section class="card stack">
-        <h2>Log</h2>
-        <pre id="logText" class="log">…</pre>
-      </section>
-      <button id="logout" style="width:100%" hidden>Log out of this page</button>
+          <div>
+            <label>Power limits for your equipment</label>
+            <div id="capRows" class="stack"></div>
+            <button type="button" id="capAdd" class="small" style="margin-top:8px">+ Add a limit</button>
+            <div id="capPauseBox" class="switch" style="margin-top:8px" hidden><span id="capPauseText"></span><button type="button" id="capPauseBtn" class="small"></button></div>
+            <input id="c_power_cap" type="hidden">
+          </div>
+          <p class="note" style="margin:0">For equipment that cannot take the radio's full power, e.g. a transverter on 10 m that takes 5 W. Above the limit the radio does not key; turned up while transmitting, it unkeys within a second. Applies on top of the band plan.</p>
+        </section>
+        <section class="card stack">
+          <h2>WSPR beacon</h2>
+          <div class="switch"><span>Beacon on</span><input id="c_wspr_enabled" type="checkbox"></div>
+          <div class="grid2">
+            <div><label for="c_wspr_call">Callsign</label><input id="c_wspr_call" type="text" autocapitalize="characters" autocomplete="off" spellcheck="false"></div>
+            <div><label for="c_wspr_locator">Locator</label><input id="c_wspr_locator" type="text" autocapitalize="characters" autocomplete="off" spellcheck="false"></div>
+          </div>
+          <div class="grid2">
+            <div><label for="c_wspr_power">Power (W)</label><input id="c_wspr_power" type="number" inputmode="numeric" min="5" max="100" step="1"></div>
+            <div><label for="c_wspr_share">Automatic share (%)</label><input id="c_wspr_share" type="number" inputmode="numeric" min="0" max="100" step="1"></div>
+          </div>
+          <div>
+            <label>Default bands – automatic mode, the schedule without own bands, and the first choice on a new phone</label>
+            <div id="defBands" class="bands"></div>
+          </div>
+          <p class="note" style="margin:0">Automatic share 0 % = only when you press Send or by schedule.</p>
+        </section>
+        <section class="card stack">
+          <h2>Home Assistant (MQTT)</h2>
+          <div id="mqttInfo" class="note" style="margin:0"></div>
+          <div class="switch"><span>Connect to the broker</span><input id="m_enabled" type="checkbox"></div>
+          <div class="grid2">
+            <div><label for="m_host">Broker</label><input id="m_host" type="text" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="host or address"></div>
+            <div><label for="m_port">Port</label><input id="m_port" type="number" inputmode="numeric" min="1" max="65535" placeholder="1883"></div>
+          </div>
+          <div class="grid2">
+            <div><label for="m_user">User</label><input id="m_user" type="text" autocomplete="off" spellcheck="false" autocapitalize="none"></div>
+            <div><label for="m_password">Password</label><input id="m_password" type="password" autocomplete="new-password" placeholder="unchanged"></div>
+          </div>
+          <div><label for="m_topic">Topic / device id</label><input id="m_topic" type="text" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="ft710"></div>
+          <p class="note" style="margin:0">Home Assistant finds the radio by MQTT discovery (power, on air, SWR, beacon, unkey and WSPR buttons) – it can do what this page can, nothing more.</p>
+        </section>
+      </div>
+      <div class="col">
+        <section class="card stack">
+          <h2>Radio and audio</h2>
+          <div class="grid2">
+            <div><label for="c_radio">Transceiver</label><select id="c_radio">
+              <option value="ft710">FT-710</option><option value="ftdx10">FTDX10</option><option value="ftdx101">FTDX101D / MP</option>
+            </select></div>
+            <div><label for="c_baud">CAT baud rate</label><select id="c_baud">
+              <option value="">By transceiver</option><option>4800</option><option>9600</option><option>19200</option><option>38400</option><option>115200</option>
+            </select></div>
+          </div>
+          <p class="note" style="margin:0">The same as the radio's CAT-1 RATE (OPERATION SETTING, GENERAL). By transceiver: FT-710 115200, FTDX10/FTDX101 38400, as in Yaesu's SCU-LAN10 setup. A radio that answers at another rate is found and named in the log.</p>
+          <div class="grid2">
+            <div><label for="c_capture_gain">RX audio gain (0–35)</label><input id="c_capture_gain" type="number" inputmode="numeric" min="0" max="35" step="1"></div>
+            <div><label for="c_playback_gain">TX audio level (0–37)</label><input id="c_playback_gain" type="number" inputmode="numeric" min="0" max="37" step="1"></div>
+          </div>
+          <div class="grid2">
+            <div><label for="c_tx_prebuffer_ms">TX jitter buffer (ms)</label><input id="c_tx_prebuffer_ms" type="number" inputmode="numeric" min="50" max="1000" step="10"></div>
+            <div><label for="c_scope_div">Band scope clock</label><select id="c_scope_div">
+              <option value="6">375 kHz · 8/s</option><option value="5">750 kHz · 15/s</option><option value="4">1.5 MHz · 15/s</option>
+            </select></div>
+          </div>
+          <div class="grid2">
+            <div><label for="c_listen_port">Listen port, 0 = off</label><input id="c_listen_port" type="number" inputmode="numeric" min="0" max="65535" step="1"></div>
+            <div><label for="c_rigctld_port">rigctld port, 0 = off</label><input id="c_rigctld_port" type="number" inputmode="numeric" min="0" max="65535" step="1"></div>
+          </div>
+          <div class="switch"><span>Receive audio twice</span><input id="c_audio_twice" type="checkbox"></div>
+          <p class="note" style="margin:0">rigctld port: for logging programs such as WaveLogGate (radio type Hamlib, this router's address, this port). They see the frequency, mode and power whoever is connected, and can change frequency and mode – never transmit. No password: keep it inside your network.</p>
+          <p class="note" style="margin:0">Scope clock: frames per second the scope reaches; 1.5 MHz loses a frame now and then. RX gain 35 = +23 dB, TX level 37 = 0 dB. The jitter buffer covers WiFi gaps in the transmit audio (TX0; waits as long). Audio twice: as the SCU-LAN10 does, twice the bandwidth, a lost packet costs nothing. <strong>Saving a change here restarts the service</strong>: a connected client is disconnected.</p>
+        </section>
+        <section class="card stack">
+          <h2>Log</h2>
+          <pre id="logText" class="log">…</pre>
+        </section>
+        <p class="note">Station, beacon, schedule and MQTT settings take effect without a restart; a connected client stays connected and a running series goes on. Switching transmitting off ends any transmission.</p>
+        <button id="logout" style="width:100%" hidden>Log out of this page</button>
+      </div>
     </div>
   </div>
 </main>
@@ -1628,7 +1625,7 @@ setInterval(() => {                         /* new spots trickle in: refresh eve
 const desktop = matchMedia('(min-width: 900px)');
 let tab = 'radio'; try { tab = localStorage.getItem('mango-remote-tab') || 'radio'; } catch (e) {}
 function showTab(t) {
-  if (!document.querySelector('.panel[data-panel="' + t + '"]')) t = t === 'spots' ? 'wspr' : 'radio';   /* a tab of an older page */
+  if (!document.querySelector('.panel[data-panel="' + t + '"]')) t = t === 'spots' || t === 'sched' ? 'wspr' : 'radio';   /* a tab of an older page */
   tab = t;
   try { localStorage.setItem('mango-remote-tab', t); } catch (e) {}
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === t));
