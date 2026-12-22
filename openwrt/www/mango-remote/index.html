@@ -523,7 +523,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); min-height: 36px; 
           </div>
           <div class="switch"><span>Receive audio twice</span><input id="c_audio_twice" type="checkbox"></div>
           <p class="note" style="margin:0">rigctld port: for logging programs such as WaveLogGate (radio type Hamlib, this router's address, this port). They see the frequency, mode and power whoever is connected, and can change frequency and mode – never transmit. No password: keep it inside your network.</p>
-          <p class="note" style="margin:0">Scope clock: frames per second the scope reaches; 1.5 MHz loses a frame now and then. RX gain 35 = +23 dB, TX level 37 = 0 dB. The jitter buffer covers WiFi gaps in the transmit audio (TX0; waits as long). Audio twice: as the SCU-LAN10 does, twice the bandwidth, a lost packet costs nothing. <strong>Saving a change here restarts the service</strong>: a connected client is disconnected.</p>
+          <p class="note" style="margin:0">Scope clock: frames per second the scope reaches; 1.5 MHz loses a frame now and then. RX gain 35 = +23 dB, TX level 37 = 0 dB. The jitter buffer covers WiFi gaps in the transmit audio (TX0; waits as long). Audio twice: twice the bandwidth, a lost packet costs nothing; leave it off, the SCU-LAN10 sends once and FT-Control cuts the audio with it. <strong>Saving a change here restarts the service</strong>: a connected client is disconnected.</p>
         </section>
         <section class="card stack">
           <h2>Log</h2>

@@ -448,8 +448,11 @@ Ctrl+C.
 - A silent client loses its session after about 60 s (mango-remote: 60 s, 10 s while something transmits). Yaesu's
   program logs out on exit (msg 00 on the ctrl port: 01, u32 session, u32 0); POTACAT does not.
 - Each port open comes twice and is answered once (4 bytes); the ctrl health check is answered with 1 byte.
-- Receive audio: every 10 ms frame twice with the same number (resend 1), 200 packets/s; mango-remote does that
-  only with `audio_twice`. The scope runs at 30 frames/s on the unit, about 15 on the Mango (USB 1.1).
+- Receive audio: one 10 ms frame per packet, 100 packets/s, resend 0 and playback latency 2000 in the frame
+  header (capture 2026-12-22, a test client asking for resend 1). An earlier capture with SCU-LAN10 Remote showed
+  every frame twice with the same number (resend 1), so it may depend on the client. mango-remote sends twice
+  only with `audio_twice`; FT-Control does not drop the copies and cuts the audio, so leave it off.
+- The scope runs at 30 frames/s on the unit, about 15 on the Mango (USB 1.1).
 - SCU-LAN10 Remote: after login the text `putfile catcmd_table` on the ctrl port, answered "Ready", then a table of
   the binary CAT replies (total length, prefix length, prefix), answered "Receive". Memory channel list: `E8;` reads
   10674 bytes (one packet, sent twice), `E9` writes them back (10674 bytes, one packet; then `E8` to compare).

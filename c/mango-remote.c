@@ -161,7 +161,7 @@ static struct {
     const char *bind, *credentials, *cat, *ptt_port, *rec_cmd, *play_cmd, *mixer_cmd, *alsa_card;
     int base_port, baud, allow_tx, verbose, no_scope, prebuffer_ms, scope_div;
     double max_tx, idle_timeout, idle_timeout_tx, swr_max;
-    int audio_twice;                    /* every receive audio frame twice, as the unit */
+    int audio_twice;                    /* every receive audio frame twice (the unit sends once; FT-Control cuts) */
     int listen_port;                    /* 0 = off */
     int rigctld_port;                   /* rigctld protocol for logging programs; 0 = off */
     const char *listen_auth;            /* checks the page's session for the listen port; "" = no check */
@@ -508,7 +508,7 @@ static void on_rec_readable(void) {
         body[2] = 1; body[3] = CHANNELS;
         body[4] = RATE & 0xFF; body[5] = (RATE >> 8) & 0xFF;
         body[8] = opt.audio_twice ? 1 : 0;              /* resend count; 9..15 reserved */
-        body[16] = 1000 & 0xFF; body[17] = 1000 >> 8;      /* playback latency */
+        body[16] = 2000 & 0xFF; body[17] = 2000 >> 8;      /* playback latency, as the unit (2026-12-22 capture) */
         body[18] = 1000 & 0xFF; body[19] = 1000 >> 8;      /* record latency */
         body[20] = 100; body[21] = 100;
         body[22] = FRAME_BYTES & 0xFF; body[23] = FRAME_BYTES >> 8;
