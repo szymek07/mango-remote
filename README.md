@@ -116,7 +116,8 @@ On the Mango: `/usr/share/mango-remote/mango-remote`, service `/etc/init.d/mango
 `AC002;` on the others; band plan and power checked as for a carrier there, the tuner may be off; the end
 read from `RI0;` on the FT-710, `TX;` on the others, the SWR (`RM6;`) at the end shown; no SWR guard while it tunes, the stuck-TX watchdog
 after; stopped after 30 s), `tune HZ`, `mode LSB|USB|CW-U|CW-L|AM|FM|DATA-U|DATA-L|RTTY-L|RTTY-U`, `power W` (5–100 W, `PC`; the
-three refused while transmitting), `rx NAME VALUE` and `txc NAME VALUE` (the receive and transmit controls, see "Receiver card";
+three refused while transmitting), `band 160|80|60|40|30|20|17|15|12|10|6` (the radio's band stack, `BS00;`–`BS10;`:
+its last frequency and mode on that band; refused while transmitting or with the radio off), `rx NAME VALUE` and `txc NAME VALUE` (the receive and transmit controls, see "Receiver card";
 refused while transmitting, `txc` also without `allow_tx`), `panel` (the page is open: read the receive controls), `wspr next`, `wspr send N K [HZ,HZ...]` (N transmissions, one in every K-th slot, on these dial frequencies in turn from the first) and `wspr cancel` – the web page cannot send arbitrary CAT. Packages: `kmod-usb-audio kmod-usb-serial-cp210x alsa-utils`.
 
 Checked against the simulated radio: `TX1;` and `KY` go out only after `AC001;` and are refused on
@@ -231,11 +232,11 @@ Home Assistant MQTT discovery: switch Power; binary sensors On air, Client conne
 (problem), Transmitting allowed; sensors Client (name or IP), SWR, WSPR beacon (state, all beacon fields as attributes), WSPR
 transmissions, WSPR last, WSPR next scheduled; buttons Unkey, WSPR send, WSPR stop.
 
-The radio's controls, as on the phone page (29 entities):
+The radio's controls, as on the phone page (30 entities):
 
 | Entities | Available |
 |---|---|
-| select Mode; number Output power (5–100 W); sensor Frequency (MHz) | radio on |
+| select Mode; select Band (160–6 m, the radio's band stack; none outside the bands); number Output power (5–100 W); sensor Frequency (MHz) | radio on |
 | numbers AF gain, RF gain (%), Squelch, NB level, DNR level, Notch frequency, IF shift, Contour frequency, APF offset; switches NB, DNR, DNF, Notch, Narrow, Contour, APF; selects Preamp, Attenuator, AGC, Width (its labels from the mode's table) | radio on, controls read |
 | numbers MIC gain, Processor level, Monitor level, Keyer speed; switches Processor, Monitor | also "Transmitting allowed" (`allow_tx`) |
 
@@ -255,7 +256,7 @@ FT-710, `TX;` on the others) and reports it as keyed `radio`. It is only shown: 
 - Topics (base `ft710` by default): `<base>/state` (the status JSON, retained; at once when power, keying,
   client or beacon state change, else every 10 s), `<base>/availability` (last will) and `<base>/server`
   (status file fresh); commands `<base>/power/set` ON|OFF, `<base>/unkey`, `<base>/wspr/send`,
-  `<base>/wspr/stop`, `<base>/mode/set` NAME, `<base>/power_w/set` W, `<base>/width/set` "N Hz" or
+  `<base>/wspr/stop`, `<base>/mode/set` NAME, `<base>/band/set` "40 m", `<base>/power_w/set` W, `<base>/width/set` "N Hz" or
   "default" (the bridge finds the index in the current mode's table), `<base>/rx/NAME/set` N and
   `<base>/txc/NAME/set` N (the names of "Receiver card"). The bridge passes only known names, mode names
   and plain numbers to the control file; mode, frequency, power and the controls also make the state go

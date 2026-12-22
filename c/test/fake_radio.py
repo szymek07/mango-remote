@@ -2,7 +2,7 @@
 
 Values come from files next to the log (fa.txt, fb.txt, st.txt, md.txt, pc.txt,
 ks.txt, swr.txt) so a test can change them while running; FA/MD0/PC set
-commands write them. The CW keyer behaves
+commands write them, BS00;-BS10; (band stack) a fixed frequency and mode per band. The CW keyer behaves
 like the FT-710's: KY plays the text from KM (or inline) for its Morse length
 and TX0; does NOT stop it. stuck.txt simulates a key held down by RF on the
 rear KEY jack: "key" = keeps transmitting until PS0;, "bi" = BI0; ends it,
@@ -164,6 +164,10 @@ while True:
         elif c.startswith('FB') and len(c) == 12: open(os.path.join(here, 'fb.txt'), 'w').write(str(int(c[2:-1])))
         elif c in ('ST0;', 'ST1;'): open(os.path.join(here, 'st.txt'), 'w').write(c[2])
         elif c.startswith('MD0') and len(c) == 5: open(os.path.join(here, 'md.txt'), 'w').write(c[3])
+        elif c.startswith('BS') and len(c) == 5 and c[2:4].isdigit() and int(c[2:4]) <= 10:   # band stack: a fixed spot per band here
+            f, m = [(1840000, '1'), (3700000, '1'), (5357000, '2'), (7074000, '1'), (10136000, 'C'), (14074000, 'C'),
+                    (18100000, '2'), (21074000, 'C'), (24915000, '2'), (28074000, 'C'), (50313000, 'C')][int(c[2:4])]
+            open(os.path.join(here, 'fa.txt'), 'w').write(str(f)); open(os.path.join(here, 'md.txt'), 'w').write(m)
         elif c.startswith('PC') and len(c) == 6: open(os.path.join(here, 'pc.txt'), 'w').write(str(int(c[2:-1])))
         elif c.startswith('KM') and len(c) > 4: km[c[2]] = c[3:-1]
         elif c.startswith('KY') and len(c) >= 4:

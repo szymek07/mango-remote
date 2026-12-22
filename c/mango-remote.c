@@ -2819,6 +2819,25 @@ static void on_ctl_readable(void) {
                 cat_write(b);
                 rs.pc = (int)w; rs.t_pc = now(); idle_since = now();
             }
+        } else if (!strncmp(line, "band ", 5)) {
+            /* band buttons: the radio's own band stack (BS), so it comes back on its last frequency
+             * and mode there. Never while anything transmits; it keys nothing. */
+            static const struct { const char *name; int bs; } BANDS[] = {
+                { "160", 0 }, { "80", 1 }, { "60", 2 }, { "40", 3 }, { "30", 4 }, { "20", 5 },
+                { "17", 6 }, { "15", 7 }, { "12", 8 }, { "10", 9 }, { "6", 10 },
+            };
+            int bs = -1;
+            for (size_t k = 0; k < sizeof BANDS / sizeof BANDS[0]; k++) if (!strcmp(line + 5, BANDS[k].name)) bs = BANDS[k].bs;
+            if (bs < 0) LOG("control: band 160|80|60|40|30|20|17|15|12|10|6");
+            else if (tx_busy()) note_refusal("control: %s refused while transmitting", line);
+            else if (cat_fd < 0 || !radio_on(now())) note_refusal("control: %s refused, the radio is off", line);
+            else {
+                char b[8]; snprintf(b, sizeof b, "BS%02d;", bs);
+                LOG("control: band %s m (%s)", line + 5, b);
+                cat_write(b);
+                rs.t_fa = rs.q_fa = rs.t_md = rs.q_md = rs.t_pc = rs.q_pc = 0;   /* read them again at once */
+                idle_since = now();
+            }
         } else if (!strcmp(line, "panel")) {
             panel_seen = now();                     /* the page is open: keep the Receiver card fresh */
         } else if (!strcmp(line, "hass")) {

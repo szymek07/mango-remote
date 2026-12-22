@@ -13,7 +13,7 @@
  * state: <topic>/state (the status JSON as is, retained), availability:
  * <topic>/availability (bridge, last will) and <topic>/server (status file fresh).
  * Commands: <topic>/power/set ON|OFF, <topic>/unkey, <topic>/wspr/send,
- * <topic>/wspr/stop, <topic>/mode/set NAME, <topic>/power_w/set W, <topic>/width/set "N Hz",
+ * <topic>/wspr/stop, <topic>/mode/set NAME, <topic>/band/set "40 m", <topic>/power_w/set W, <topic>/width/set "N Hz",
  * <topic>/rx/<name>/set N and <topic>/txc/<name>/set N (the Receiver and Transmit cards of the
  * phone page; the transmit ones only with allow_tx). Every payload is checked here before it
  * becomes a line of the control file, and mango-remote checks it again. While connected the
@@ -197,6 +197,14 @@ static void disc(const char *component, const char *object, const char *fields) 
 /* ---- the radio's controls: mode, power, the Receiver and Transmit cards -------------- */
 static const char *const MODES[] = { "LSB", "USB", "CW-U", "CW-L", "AM", "FM", "DATA-U", "DATA-L", "RTTY-L", "RTTY-U" };
 #define NMODES (sizeof MODES / sizeof MODES[0])
+/* bands: the label in Home Assistant, the control file's name, the range shown as that band (Hz) */
+static const struct { const char *label, *name; long lo, hi; } BANDS[] = {
+    { "160 m", "160", 1800000, 2000000 }, { "80 m", "80", 3500000, 4000000 }, { "60 m", "60", 5250000, 5450000 },
+    { "40 m", "40", 7000000, 7300000 }, { "30 m", "30", 10100000, 10150000 }, { "20 m", "20", 14000000, 14350000 },
+    { "17 m", "17", 18068000, 18168000 }, { "15 m", "15", 21000000, 21450000 }, { "12 m", "12", 24890000, 24990000 },
+    { "10 m", "10", 28000000, 29700000 }, { "6 m", "6", 50000000, 54000000 },
+};
+#define NBANDS (sizeof BANDS / sizeof BANDS[0])
 /* Yaesu's width tables (SH): index 0 = the radio's default; SSB, else CW/RTTY/data */
 static const int W_SSB[] = { 0, 300, 400, 600, 850, 1100, 1200, 1500, 1650, 1800, 1950, 2100, 2250, 2400, 2450, 2500, 2600, 2700, 2800, 2900, 3000, 3200, 3500, 4000 };
 static const int W_CW[] = { 0, 50, 100, 150, 200, 250, 300, 350, 400, 450, 500, 600, 800, 1200, 1400, 1700, 2000, 2400, 3000 };
@@ -248,6 +256,19 @@ static void announce_controls(const char *st) {
     snprintf(f, sizeof f, "\"name\":\"Frequency\",%s,\"device_class\":\"frequency\",\"unit_of_measurement\":\"MHz\","
              "\"suggested_display_precision\":4,\"icon\":\"mdi:radio\",\"value_template\":\"{{ (value_json.freq / 1000000) | round(6) if value_json.freq else None }}\"", st);
     disc_when("sensor", "frequency", "value_json.power == 'on'", f); n++;
+    {   /* band: the radio's band stack; the state from the frequency, none outside the bands */
+        char opts[300] = "[", ranges[600] = "[";
+        for (size_t i = 0; i < NBANDS; i++) {
+            snprintf(opts + strlen(opts), sizeof opts - strlen(opts), "%s\"%s\"", i ? "," : "", BANDS[i].label);
+            snprintf(ranges + strlen(ranges), sizeof ranges - strlen(ranges), "%s[%ld,%ld,'%s']", i ? "," : "", BANDS[i].lo, BANDS[i].hi, BANDS[i].label);
+        }
+        strncat(opts, "]", sizeof opts - strlen(opts) - 1); strncat(ranges, "]", sizeof ranges - strlen(ranges) - 1);
+        snprintf(f, sizeof f, "\"name\":\"Band\",%s,\"command_topic\":\"%s/band/set\",\"icon\":\"mdi:waves\",\"options\":%s,"
+                 "\"value_template\":\"{%% set f = value_json.freq or 0 %%}{%% set ns = namespace(b=None) %%}"
+                 "{%% for r in %s %%}{%% if r[0] <= f <= r[1] %%}{%% set ns.b = r[2] %%}{%% endif %%}{%% endfor %%}{{ ns.b }}\"",
+                 st, opt.topic, opts, ranges);
+        disc_when("select", "band", "value_json.power == 'on'", f); n++;
+    }
     for (size_t i = 0; i < sizeof NUMS / sizeof NUMS[0]; i++) {
         char unit[48] = "";
         if (NUMS[i].unit) snprintf(unit, sizeof unit, ",\"unit_of_measurement\":\"%s\"", NUMS[i].unit);
@@ -386,6 +407,9 @@ static void on_publish(size_t n) {
     else if (!strcmp(t, "mode/set")) {
         for (size_t i = 0; i < NMODES; i++) if (!strcmp(payload, MODES[i])) { char c[32]; snprintf(c, sizeof c, "mode %s", MODES[i]); ctl(c); return; }
         LOG("Home Assistant: unknown mode ignored");
+    } else if (!strcmp(t, "band/set")) {
+        for (size_t i = 0; i < NBANDS; i++) if (!strcmp(payload, BANDS[i].label)) { char c[32]; snprintf(c, sizeof c, "band %s", BANDS[i].name); ctl(c); return; }
+        LOG("Home Assistant: unknown band ignored");
     } else if (!strcmp(t, "power_w/set")) {
         if (plain_int(payload) && payload[0] != '-') { char c[32]; snprintf(c, sizeof c, "power %d", atoi(payload)); ctl(c); }
         else LOG("Home Assistant: power: not a number, ignored");
