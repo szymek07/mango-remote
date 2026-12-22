@@ -230,7 +230,9 @@ learn how client programs differ.
 broker (3.1.1, plain TCP, QoS 0, written from the specification, no library) and announces the radio by
 Home Assistant MQTT discovery: switch Power; binary sensors On air, Client connected, Radio link
 (problem), Transmitting allowed; sensors Client (name or IP), SWR, WSPR beacon (state, all beacon fields as attributes), WSPR
-transmissions, WSPR last, WSPR next scheduled; buttons Unkey, WSPR send, WSPR stop.
+transmissions, WSPR last, WSPR next scheduled, Last tune (the result of the last ATU tune); buttons Unkey, WSPR send, WSPR stop,
+Tune (the radio's tuner, as the page's Tune button: checked like a transmission; available with the radio on and
+"Transmitting allowed").
 
 The radio's controls, as on the phone page (30 entities):
 
@@ -255,7 +257,7 @@ FT-710, `TX;` on the others) and reports it as keyed `radio`. It is only shown: 
   more – no CAT, no keying of its own; a beacon transmission passes all the server's checks.
 - Topics (base `ft710` by default): `<base>/state` (the status JSON, retained; at once when power, keying,
   client or beacon state change, else every 10 s), `<base>/availability` (last will) and `<base>/server`
-  (status file fresh); commands `<base>/power/set` ON|OFF, `<base>/unkey`, `<base>/wspr/send`,
+  (status file fresh); commands `<base>/power/set` ON|OFF, `<base>/unkey`, `<base>/atu/tune`, `<base>/wspr/send`,
   `<base>/wspr/stop`, `<base>/mode/set` NAME, `<base>/band/set` "40 m", `<base>/power_w/set` W, `<base>/width/set` "N Hz" or
   "default" (the bridge finds the index in the current mode's table), `<base>/rx/NAME/set` N and
   `<base>/txc/NAME/set` N (the names of "Receiver card"). The bridge passes only known names, mode names

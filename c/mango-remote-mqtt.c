@@ -12,7 +12,7 @@
  * Assistant MQTT discovery under homeassistant/<component>/<node>/<object>/config;
  * state: <topic>/state (the status JSON as is, retained), availability:
  * <topic>/availability (bridge, last will) and <topic>/server (status file fresh).
- * Commands: <topic>/power/set ON|OFF, <topic>/unkey, <topic>/wspr/send,
+ * Commands: <topic>/power/set ON|OFF, <topic>/unkey, <topic>/atu/tune, <topic>/wspr/send,
  * <topic>/wspr/stop, <topic>/mode/set NAME, <topic>/band/set "40 m", <topic>/power_w/set W, <topic>/width/set "N Hz",
  * <topic>/rx/<name>/set N and <topic>/txc/<name>/set N (the Receiver and Transmit cards of the
  * phone page; the transmit ones only with allow_tx). Every payload is checked here before it
@@ -353,6 +353,10 @@ static void announce(void) {
       "\"value_template\":\"{%% set s = value_json.wspr.schedule.next_s %%}{%% if value_json.wspr.schedule.times and s >= 0 %%}"
       "{{ (((as_timestamp(now()) + s) / 60) | round(0) * 60) | timestamp_local }}{%% else %%}None{%% endif %%}\"", st);
     D("button", "unkey", "\"name\":\"Unkey\",\"command_topic\":\"%s/unkey\",\"icon\":\"mdi:stop-circle\"", opt.topic);
+    snprintf(f, sizeof f, "\"name\":\"Tune\",\"command_topic\":\"%s/atu/tune\",\"icon\":\"mdi:tune-variant\"", opt.topic);
+    disc_when("button", "tune", "value_json.power == 'on' and value_json.allow_tx", f);   /* keys: as the page's Tune button */
+    D("sensor", "tune_last", "\"name\":\"Last tune\",%s,\"icon\":\"mdi:tune-variant\","
+      "\"value_template\":\"{{ value_json.tune_last[:250] if value_json.tune_last else 'none' }}\"", st);
     D("button", "wspr_send", "\"name\":\"WSPR send\",\"command_topic\":\"%s/wspr/send\",\"icon\":\"mdi:send\"", opt.topic);
     D("button", "wspr_stop", "\"name\":\"WSPR stop\",\"command_topic\":\"%s/wspr/stop\",\"icon\":\"mdi:cancel\"", opt.topic);
 #undef D
@@ -402,6 +406,7 @@ static void on_publish(size_t n) {
     const char *t = topic + bl + 1;
     if (!strcmp(t, "power/set")) { if (!strcmp(payload, "ON")) ctl("power on"); else if (!strcmp(payload, "OFF")) ctl("power off"); }
     else if (!strcmp(t, "unkey")) ctl("unkey");
+    else if (!strcmp(t, "atu/tune")) ctl("atu tune");
     else if (!strcmp(t, "wspr/send")) ctl("wspr next");
     else if (!strcmp(t, "wspr/stop")) ctl("wspr cancel");
     else if (!strcmp(t, "mode/set")) {
@@ -432,11 +437,12 @@ static void on_publish(size_t n) {
 /* The parts of the status that should reach HA at once when they change. */
 static void signature(const char *s, char *out, size_t n) {
     static const char *const keys[] = { "\"power\":", "\"keyed\":", "\"client\":", "\"state\":", "\"allow_tx\":", "\"count\":", "\"times\":",
-                                        "\"freq\":", "\"mode\":", "\"pc_w\":" };
+                                        "\"freq\":", "\"mode\":", "\"pc_w\":", "\"tune_last\":" };
     size_t o = 0;
     for (size_t i = 0; i < sizeof keys / sizeof keys[0]; i++) {
         const char *p = strstr(s, keys[i]);
-        for (int k = 0; p && k < 24 && p[k] && p[k] != ',' && o < n - 1; k++) out[o++] = p[k];
+        int lim = strcmp(keys[i], "\"tune_last\":") ? 24 : 80;      /* the tune result: up to its time */
+        for (int k = 0; p && k < lim && p[k] && p[k] != ',' && o < n - 1; k++) out[o++] = p[k];
     }
     /* the radio's controls: the whole objects */
     static const char *const objs[] = { "\"rx\":{", "\"txc\":{" };
